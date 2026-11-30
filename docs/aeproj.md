@@ -4,7 +4,7 @@
 
 ## 历史与检查点
 
-- 每次 `commit` 产生一条带名称和时间的历史记录（`HistoryEntry`）。撤销和重做各最多保留 **50** 步（`HISTORY_LIMIT`）。超出部分丢弃最旧的记录；新的修改会清空重做。
+- 每次 `commit` 产生一条带名称和时间的历史记录（`HistoryEntry`）。撤销和重做各最多保留 **60** 步（`HISTORY_LIMIT`）。超出部分丢弃最旧的记录；新的修改会清空重做。
 - 左侧「历史」面板可以跳到时间线上的任意一步（`jumpTo`），跳转后另一侧的记录仍然保留。
 - 检查点（`Checkpoint`）是带名称的场景快照，**数量不限**，不受撤销上限影响。恢复检查点本身也算一次修改，可以撤销。
 - 模块可以调用 `useEditor()` 上的 `createCheckpoint / restoreCheckpoint / renameCheckpoint / deleteCheckpoint / historyEntries / jumpTo`。`commit(next, manual, label)` 的第三个参数是这一步在历史中显示的名称，可选。
@@ -16,17 +16,18 @@
 | 路径 | 内容 |
 | --- | --- |
 | `mimetype` | `application/vnd.aero.project+zip`，第一个条目，不压缩 |
-| `manifest.json` | `format: "aeproj"`、`formatVersion: 1`、生成程序及版本、创建 / 保存时间，以及其余每个文件的 SHA-256 和字节数 |
-| `project.json` | 当前场景（`Project` version 1） |
+| `manifest.json` | `format: "aeproj"`、`formatVersion: 1`、当前场景版本 `projectVersion`、生成程序及版本、创建 / 保存时间，以及其余每个文件的 SHA-256 和字节数 |
+| `project.json` | 当前场景（`Project` version 1 或 2） |
 | `history.json` | `{ limit, present: {label, at}, past: [...], future: [...] }`，每条记录为 `{ label, at, project }` |
 | `checkpoints.json` | `[{ id, name, createdAt, project }]` |
-| `assets/<sha256>.<png\|jpg\|webp>` | 被任一状态引用的二进制资源（目前是背景图片），按内容去重 |
+| `reconstruction.json` | 可选的采集设置，通过哈希引用包内参考模型和白模 |
+| `assets/<sha256>.<png\|jpg\|webp\|glb>` | 背景图片和采集模型等二进制资源，按内容去重 |
 
 包内场景的 `background.image` 用 `asset: "assets/…"` 引用资源，不内嵌 data URL；读取时再还原。所有内容都在包内，不引用包外的文件。
 
 ## 读取校验
 
-打开时会校验：ZIP 结构、CRC、大小上限（包 ≤ 256 MB，解压后 ≤ 1 GB）、`mimetype`、清单中的 SHA-256，并拒绝清单之外的文件。每个历史状态和检查点都会经过 `validateProject`。超过 50 步的历史在读取时截断，不会报错。`formatVersion` 不认识的包会提示用户更新应用。
+打开时会校验 ZIP 结构、CRC、大小、`mimetype` 和清单中的 SHA-256，并拒绝清单之外的文件。保存和打开共用大小上限，项目包和单个解压条目最多 256 MB，解压总大小最多 1 GB。读取时会校验每个历史状态和检查点，并将撤销和重做历史各截断至 60 步。遇到未知的 `formatVersion` 时，应用会提示用户更新。
 
 ## 存储与最近项目
 

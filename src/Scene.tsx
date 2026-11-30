@@ -39,11 +39,16 @@ import type { OrbitControls as OrbitImpl } from "three-stdlib";
 import { useEditor } from "./core/editor";
 import { poseAt, routeFor } from "./core/project";
 import type { Drone, Model, Selection, Vec3, Viewpoint } from "./core/types";
-import { useSceneInput } from "./scene/sceneInput";
+import { ObjectInputBoundary, useSceneInput } from "./scene/sceneInput";
 import { cameraUp } from "./scene/dragMath";
 import { DEFAULT_SCENE_BACKGROUND } from "./core/background";
 import { SceneBackground } from "./scene/SceneBackground";
 import { fitBackground } from "./scene/backgroundTexture";
+import { modelBounds, objWorldBounds } from "./core/model-bounds";
+import { ImportedMesh } from "./features/obj-import/ObjMesh";
+import { ObjectGizmo } from "./features/obj-transform/ObjectGizmo";
+import { VertexOverlay } from "./features/mesh-edit/VertexOverlay";
+import { objRotation, objScale, radians } from "./core/obj-transform";
 import type { SparseCloud } from "./core/capture/sparseCloud";
 import { SparsePoints } from "./scene/SparsePoints";
 import { BuildingModels } from "./scene/BuildingModels";
@@ -126,6 +131,8 @@ function Transformable({
   rotation = 0,
   size,
   locked = false,
+  model,
+  center,
   children,
 }: {
   selection: NonNullable<Selection>;
@@ -133,11 +140,18 @@ function Transformable({
   rotation?: number;
   size?: Vec3;
   locked?: boolean;
+  model?: Model;
+  center?: Vec3;
   children: ReactNode;
 }) {
   const e = useEditor(), input = useSceneInput();
+  const object = useRef<Group>(null);
+  const gizmo = e.editMode === "object" && model && e.selection?.type === "model" && e.selection.id === model.id &&
+    model.visible && !model.locked && !e.preview && !e.playing && !e.candidate && e.view !== "drone" &&
+    (e.tool === "translate" || e.tool === "rotate" || e.tool === "scale");
   const click = (event: ThreeEvent<MouseEvent>) => {
     event.stopPropagation();
+    if (e.editMode === "edit") return;
     if (event.delta > 2 || input.suppressClick()) return;
     if (e.tool === "target") {
       if (e.selection?.type === "viewpoint") {
@@ -159,35 +173,49 @@ function Transformable({
   return (
     <>
       <group
+        ref={object}
+        name={`${selection.type}-${selection.id}`}
         position={position}
-        rotation={[0, (rotation * Math.PI) / 180, 0]}
+        rotation={model?.kind === "obj" ? radians(objRotation(model)) : [0, (rotation * Math.PI) / 180, 0]}
+        scale={model?.kind === "obj" ? objScale(model) : [1, 1, 1]}
         userData={{ editorOverlay: selection.type !== "model", pickPriority: selection.type === "viewpoint" ? 2 : 0 }}
-        onPointerDown={(event) => { if (!locked) input.begin(event, selection); }}
+        onPointerDown={(event) => { if (e.editMode === "object" && !locked && !model) input.begin(event, selection); }}
         onClick={click}
         onDoubleClick={(ev) => {
           ev.stopPropagation();
+          if (e.editMode === "edit") return;
           e.select(selection);
           e.focus();
         }}
       >
         {children}
       </group>
+      {gizmo && <ObjectGizmo key={`${model.id}:${e.tool}`} model={model} object={object} center={center!}
+        mode={e.tool as "translate" | "rotate" | "scale"} />}
     </>
   );
 }
 function ModelObject({ model: m }: { model: Model }) {
   const e = useEditor(),
+    input = useSceneInput(),
     selected = e.selection?.id === m.id;
+  const resource = m.kind === "obj" ? e.project.objResources?.find(r => r.id === m.resourceId) : undefined;
+  const bounds = useMemo(() => modelBounds(m, e.project), [resource, m.size, m.kind]);
+  const world = m.kind === "obj" && selected ? objWorldBounds(m, e.project, bounds) : undefined;
   if (!m.visible) return null;
   return (
-    <Transformable
+    <><Transformable
       selection={{ type: "model", id: m.id }}
       position={m.position}
       rotation={m.rotation}
       size={m.size}
       locked={m.locked}
+      model={m}
+      center={bounds.center}
     >
-      {m.kind === "building" ? (
+      {m.kind === "obj" ? (
+        resource?.meshes.map(mesh => <ImportedMesh key={mesh.id} resource={resource} mesh={mesh} color={m.color} />)
+      ) : m.kind === "building" ? (
         <group scale={[m.size[0] / 24, m.size[1] / 18, m.size[2] / 14]}>
           <Asset kind="building" />
         </group>
@@ -212,19 +240,26 @@ function ModelObject({ model: m }: { model: Model }) {
       )}
       {selected && (
         <>
-          <mesh position={[0, m.size[1] / 2, 0]} raycast={() => null}>
-            <boxGeometry args={m.size.map((n) => n + 0.15) as Vec3} />
+          <mesh position={bounds.center} raycast={() => null}>
+            <boxGeometry args={bounds.size.map((n) => n + 0.15) as Vec3} />
             <meshBasicMaterial transparent opacity={0} depthWrite={false} />
             <Edges color="#4d9dff" depthTest={false} userData={{ editorOverlay: true }} />
           </mesh>
-          <Label
-            text={`${m.name} · ${m.size[1].toFixed(1)} m`}
-            position={[0, m.size[1] + 1.5, 0]}
+          {m.kind !== "obj" && <Label
+            text={`${m.name} · ${bounds.size[1].toFixed(1)} m`}
+            position={[bounds.center[0], bounds.center[1] + bounds.size[1] / 2 + 1.5, bounds.center[2]]}
             selected
-          />
+          />}
         </>
       )}
     </Transformable>
+    {world && <group userData={{ editorOverlay: true, pickPriority: 1 }}
+      onClick={event => { event.stopPropagation(); if (!input.suppressClick()) e.select({ type: "model", id: m.id }); }}
+      onDoubleClick={event => { event.stopPropagation(); if (!input.suppressClick()) e.focus(); }}>
+      <Label text={`${m.name} · ${world.size[1].toFixed(1)} m`}
+        position={[world.center[0], world.center[1] + world.size[1] / 2 + 1.5, world.center[2]]} selected />
+    </group>}
+    </>
   );
 }
 function CameraFrustum({
@@ -416,6 +451,9 @@ function CameraRig() {
       : e.selection?.type === "drone" ? e.project.drones.find(x => x.id === e.selection?.id)
       : e.project.viewpoints.find(x => x.id === e.selection?.id);
     const center = new Vector3(...(selected?.position ?? [0, 6, 0] as Vec3));
+    if (selected && "kind" in selected && selected.kind === "obj") {
+      center.set(...objWorldBounds(selected, e.project).center);
+    }
     camera.up.set(0, 1, 0);
     if (e.view === "top") {
       camera.position.copy(center).add(new Vector3(0, 100, 0));
@@ -438,8 +476,11 @@ function CameraRig() {
           : e.project.viewpoints.find((x) => x.id === e.selection?.id);
     const pos = item && "target" in item && e.transformTarget === "target" ? item.target : item?.position ?? [0, 6, 0];
     const center = new Vector3(...pos);
-    const radius = item && "size" in item ? Math.max(...item.size) : 12;
-    if (item && "size" in item) center.y += item.size[1] / 2;
+    const bounds = item && "kind" in item ? modelBounds(item, e.project) : undefined;
+    const objBounds = item && "kind" in item && item.kind === "obj" ? objWorldBounds(item, e.project) : undefined;
+    const radius = objBounds ? Math.max(1, ...objBounds.size) : bounds ? Math.max(...bounds.size) : 12;
+    if (objBounds) center.set(...objBounds.center);
+    else if (bounds) center.y += bounds.center[1];
     const direction = camera.position.clone().sub(controls.current.target).normalize();
     controls.current.target.copy(center);
     camera.position.copy(center).addScaledVector(direction, Math.max(25, radius * 3));
@@ -519,6 +560,7 @@ function World({ buildingMode }: { buildingMode?: "scene" | "reference" | "hidde
         receiveShadow
         onClick={(ev) => {
           ev.stopPropagation();
+          if (e.editMode === "edit") return;
           if (ev.delta > 2 || input.suppressClick()) return;
           if (e.tool === "point") e.addPoint([ev.point.x, 15, ev.point.z]);
           else if (e.tool === "target" && e.selection?.type === "viewpoint") {
@@ -539,6 +581,7 @@ function World({ buildingMode }: { buildingMode?: "scene" | "reference" | "hidde
         position={[0, 0.04, 0]}
         raycast={() => null}
       />
+      {e.editMode === "edit" && <VertexOverlay />}
       <Suspense fallback={null}>
         {e.project.models.map((m) => (
           <ModelObject key={m.id} model={m} />
@@ -664,7 +707,7 @@ export function Scene({ Controls = Fragment, sparseCloud, buildingMode }: { Cont
           return hits.sort((a, b) => priority(b.object) - priority(a.object) || a.distance - b.distance);
         },
       })}>
-        <Controls><World buildingMode={buildingMode} />{sparseCloud && <SparsePoints cloud={sparseCloud} />}<CameraPreview /></Controls>
+        <Controls><ObjectInputBoundary><World buildingMode={buildingMode} />{sparseCloud && <SparsePoints cloud={sparseCloud} />}<CameraPreview /></ObjectInputBoundary></Controls>
       </Canvas>
       {e.selection?.type === "viewpoint" && !e.preview && e.view !== "drone" && (
         <><div className="camera-preview-label">拍摄点取景 · 16:9</div>

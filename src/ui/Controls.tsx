@@ -47,20 +47,27 @@ export function NumberField({
   max = 10000,
   disabled = false,
   unit,
+  precision = 2,
 }: {
   label: string;
   value: number;
-  onChange: (n: number) => void;
+  onChange: (n: number) => void | boolean;
   min?: number;
   max?: number;
   disabled?: boolean;
   unit?: string;
+  precision?: number;
 }) {
-  const [draft, setDraft] = useState(String(Math.round(value * 100) / 100));
+  const rounded = (n: number) => String(Math.round(n * 10 ** precision) / 10 ** precision);
+  const [draft, setDraft] = useState(rounded(value));
   const cancelBlur = useRef(false);
-  useEffect(() => setDraft(String(Math.round(value * 100) / 100)), [value]);
+  const edited = useRef(false);
+  useEffect(() => { setDraft(rounded(value)); edited.current = false; }, [value, precision]);
   function commit() {
     if (cancelBlur.current) { cancelBlur.current = false; return; }
+    // Focusing a rounded readout is not an edit of its full-precision value.
+    if (!edited.current) return;
+    edited.current = false;
     const next = Number(draft);
     if (draft.trim() === "" || !Number.isFinite(next)) {
       setDraft(String(value));
@@ -68,7 +75,7 @@ export function NumberField({
     }
     const n = Math.min(max, Math.max(min, next));
     setDraft(String(n));
-    if (n !== value) onChange(n);
+    if (n !== value && onChange(n) === false) setDraft(rounded(value));
   }
   return (
     <label className="number-field">
@@ -81,11 +88,12 @@ export function NumberField({
         min={min}
         max={max}
         disabled={disabled}
-        onChange={(ev) => setDraft(ev.target.value)}
+        onChange={(ev) => { edited.current = true; setDraft(ev.target.value); }}
         onBlur={commit}
         onKeyDown={(ev) => {
           if (ev.key === "Enter") ev.currentTarget.blur();
           if (ev.key === "Escape") {
+            edited.current = false;
             cancelBlur.current = true;
             setDraft(String(value));
             ev.currentTarget.blur();

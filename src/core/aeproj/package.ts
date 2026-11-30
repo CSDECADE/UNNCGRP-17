@@ -3,7 +3,7 @@
 // A ZIP container (see docs/aeproj.md) holding everything a session needs on another client:
 //   mimetype            "application/vnd.aero.project+zip", stored, first entry
 //   manifest.json       format version, generator, timestamps, SHA-256 of every other file
-//   project.json        current scene (Project, version 1)
+//   project.json        current scene (Project, version 1 or 2)
 //   history.json        undo/redo timeline, up to HISTORY_LIMIT entries on each side
 //   checkpoints.json    named snapshots, unlimited
 //   reconstruction.json optional: reference/proxy models (by asset path) and capture settings
@@ -31,7 +31,7 @@ export type Manifest = {
   name: string;
   createdAt: string;
   savedAt: string;
-  projectVersion: 1;
+  projectVersion: Project["version"];
   history: { limit: number; past: number; future: number };
   checkpoints: number;
   files: Record<string, { sha256: string; bytes: number }>;
@@ -76,6 +76,7 @@ class AssetWriter {
     return path;
   }
   async project(p: Project): Promise<unknown> {
+    if (p.version === 2) validateProject(p);
     if (!p.background?.image) return p;
     const { dataUrl, ...image } = p.background.image;
     return { ...p, background: { ...p.background, image: { ...image, asset: await this.ref(dataUrl) } } };
@@ -177,20 +178,28 @@ export async function packSession(
     name: history.present.project.name,
     createdAt: options.createdAt ?? now.toISOString(),
     savedAt: now.toISOString(),
-    projectVersion: 1,
+    projectVersion: history.present.project.version,
     history: { limit: HISTORY_LIMIT, past: history.past.length, future: history.future.length },
     checkpoints: checkpoints.length,
     files: {},
   };
   for (const [path, bytes] of files) manifest.files[path] = { sha256: await sha256(bytes), bytes: bytes.byteLength };
-  return writeZip(
-    [
-      { name: "mimetype", data: encoder.encode(AEPROJ_MIME) },
-      { name: "manifest.json", data: encoder.encode(JSON.stringify(manifest, null, 2)) },
-      ...[...files].map(([name, data]) => ({ name, data })),
-    ],
-    { store: (name) => name === "mimetype" || name.startsWith("assets/"), date: now },
-  );
+  const entries = [
+    { name: "mimetype", data: encoder.encode(AEPROJ_MIME) },
+    { name: "manifest.json", data: encoder.encode(JSON.stringify(manifest, null, 2)) },
+    ...[...files].map(([name, data]) => ({ name, data })),
+  ];
+  // Full OBJ snapshots can fit individually yet exceed the package reader's limits.
+  if (entries.length > LIMITS.maxEntries ||
+      entries.some(entry => entry.data.byteLength > LIMITS.maxEntryBytes) ||
+      entries.reduce((total, entry) => total + entry.data.byteLength, 0) > LIMITS.maxTotalBytes)
+    fail("项目包内容过大，请减少历史记录或检查点中的几何数据。");
+  const bytes = await writeZip(entries, {
+    store: (name) => name === "mimetype" || name.startsWith("assets/"),
+    date: now,
+  });
+  if (bytes.byteLength > MAX_PACKAGE_BYTES) fail("项目包超过 256 MB");
+  return bytes;
 }
 
 export function isPackage(bytes: Uint8Array): boolean {

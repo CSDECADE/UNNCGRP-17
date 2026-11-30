@@ -6,8 +6,10 @@ import type {
   Vec3,
   Viewpoint,
 } from "./types.ts";
-import { ProjectValidationError, UserInputError } from "./feedback.ts";
+import { ProjectValidationError, UserInputError } from "./errors.ts";
 import { validateBackground } from "./background.ts";
+import { validateObjResources } from "./obj-resource.ts";
+export const MAX_PROJECT_BYTES = 5_000_000;
 export const uid = () => crypto.randomUUID();
 export const droneColors = ["#55c4c0", "#f2a35a", "#a78bfa", "#ec8aa6"];
 export function makeModel(kind: ModelKind, n: number): Model {
@@ -109,7 +111,7 @@ const str = (s: unknown): string =>
     : fail("名称或标识无效");
 const vec = (v: unknown, positive = false): Vec3 =>
   Array.isArray(v) && v.length === 3
-    ? (v.map((n) => finite(n, positive ? 0.1 : -10000)) as Vec3)
+    ? (Array.from(v, n => finite(n, positive ? 0.1 : -10000)) as Vec3)
     : fail("三维坐标无效");
 const color = (c: unknown) =>
   typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c) ? c : fail("颜色格式无效");
@@ -123,15 +125,27 @@ const array = (x: unknown, limit: number): unknown[] =>
   Array.isArray(x) && x.length <= limit ? x : fail("对象数量或列表格式无效");
 export function validateProject(input: unknown): Project {
   const p = record(input);
-  if (p.version !== 1) fail("不支持此项目版本");
+  if (p.version !== 1 && p.version !== 2) fail("不支持此项目版本");
+  // A v1 reader would silently discard an extension. Require an explicit v2 file.
+  if (p.version === 1 && Object.hasOwn(p, "objResources")) fail("OBJ 资源需要项目版本 2");
+  if (p.version === 2 && Object.keys(p).some(key =>
+    !["version", "name", "models", "drones", "viewpoints", "source", "background", "objResources"].includes(key)))
+    fail("项目包含不支持的字段");
+  // Bound embedded OBJ scenes without imposing the legacy JSON file limit on v1 packages.
+  if (p.version === 2) projectJson(input);
   const models: Model[] = array(p.models, 500).map((x) => {
     const m = record(x);
-    if (!["box", "cylinder", "building"].includes(String(m.kind)))
+    if (!["box", "cylinder", "building", "obj"].includes(String(m.kind)))
       fail("未知内置模型");
-    return {
+    if (m.kind === "obj" && p.version !== 2) fail("OBJ 模型需要项目版本 2");
+    if (m.kind !== "obj" && (m.rotationXYZ !== undefined || m.scale !== undefined))
+      fail("三轴旋转和缩放因子仅支持 OBJ 模型");
+    if (m.kind === "obj" && Object.keys(m).some(key =>
+      !["id", "name", "kind", "resourceId", "position", "rotation", "rotationXYZ", "scale", "size", "color", "visible", "locked"].includes(key)))
+      fail("OBJ 模型包含不支持的字段");
+    const properties = {
       id: str(m.id),
       name: str(m.name),
-      kind: m.kind as ModelKind,
       position: vec(m.position),
       rotation: finite(m.rotation),
       size: vec(m.size, true),
@@ -139,6 +153,18 @@ export function validateProject(input: unknown): Project {
       visible: bool(m.visible),
       locked: bool(m.locked),
     };
+    if (m.kind !== "obj") return { ...properties, kind: m.kind as ModelKind };
+    const model: Extract<Model, { kind: "obj" }> = { ...properties, kind: "obj", resourceId: str(m.resourceId) };
+    if (m.rotationXYZ !== undefined) {
+      model.rotationXYZ = vec(m.rotationXYZ);
+      if (model.rotationXYZ[1] !== model.rotation) fail("OBJ 三轴旋转与兼容旋转字段不一致");
+    }
+    if (m.scale !== undefined) {
+      const scale = array(m.scale, 3);
+      if (scale.length !== 3) fail("OBJ 缩放无效");
+      model.scale = Array.from(scale, n => finite(n, 0.01, 10000)) as Vec3;
+    }
+    return model;
   });
   const drones: Drone[] = array(p.drones, 50).map((x) => {
     const d = record(x);
@@ -181,15 +207,34 @@ export function validateProject(input: unknown): Project {
   )
     ? (p.source as Project["source"])
     : fail("方案来源无效");
-  const project: Project = { version: 1, name: str(p.name), models, drones, viewpoints, source };
+  const base = { name: str(p.name), models, drones, viewpoints, source };
+  const project: Project = p.version === 2
+    ? { ...base, version: 2, objResources: validateObjResources(p.objResources) }
+    : { ...base, version: 1 };
+  if (models.some(model => model.kind === "obj" &&
+    !project.objResources?.some(resource => resource.id === model.resourceId)))
+    fail("OBJ 模型引用了不存在的资源");
   if (p.background !== undefined) project.background = validateBackground(p.background);
   return project;
 }
 export function parseProject(text: string): Project {
   return validateProject(parseFile(text));
 }
+/** Shared file/autosave encoder: validate before writing, and keep resources inline. */
+export function serializeProject(project: Project): string {
+  return projectJson(validateProject(project));
+}
+function projectJson(input: unknown): string {
+  let text: string | undefined;
+  try { text = JSON.stringify(input); }
+  catch { throw new ProjectValidationError("项目数据无法序列化"); }
+  if (text === undefined) throw new ProjectValidationError("项目数据无法序列化");
+  if (new TextEncoder().encode(text).byteLength > MAX_PROJECT_BYTES)
+    throw new UserInputError("文件超过 5 MB，请选择较小的文件。");
+  return text;
+}
 function parseFile(text: string): unknown {
-  if (new TextEncoder().encode(text).byteLength > 5_000_000)
+  if (new TextEncoder().encode(text).byteLength > MAX_PROJECT_BYTES)
     throw new UserInputError("文件超过 5 MB，请选择较小的文件。");
   try { return JSON.parse(text); }
   catch { throw new UserInputError("文件内容无法识别，请选择完整的 JSON 文件。"); }
@@ -234,8 +279,14 @@ export function poseAt(
   };
 }
 export function removeObject(p: Project, type: string, id: string): Project {
-  if (type === "model")
-    return { ...p, models: p.models.filter((m) => m.id !== id) };
+  if (type === "model") {
+    const removed = p.models.find(m => m.id === id);
+    const models = p.models.filter(m => m.id !== id);
+    if (p.version === 2 && removed?.kind === "obj" &&
+      !models.some(m => m.kind === "obj" && m.resourceId === removed.resourceId))
+      return { ...p, models, objResources: p.objResources.filter(r => r.id !== removed.resourceId) };
+    return { ...p, models };
+  }
   if (type === "drone")
     return {
       ...p,

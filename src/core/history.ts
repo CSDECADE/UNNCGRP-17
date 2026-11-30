@@ -2,7 +2,7 @@ import type { Project } from "./types.ts";
 import type { ReconstructionSetup } from "./reconstruction.ts";
 
 /** Undo depth kept in memory and in .aeproj packages. */
-export const HISTORY_LIMIT = 50;
+export const HISTORY_LIMIT = 60;
 export const DEFAULT_HISTORY_LABEL = "编辑场景";
 
 export type HistoryEntry = {

@@ -21,6 +21,10 @@ import { TextField, ToolButton } from "./ui/Controls";
 import { productName } from "../package.json";
 import { shortcuts } from "./platform";
 import { autosaveLabels, UserInputError } from "./core/feedback";
+import { useObjImport } from "./features/obj-import/useObjImport";
+import { useObjExport } from "./features/obj-export/useObjExport";
+import { VertexInspector } from "./features/mesh-edit/VertexInspector";
+import { editableObj } from "./core/mesh-edit";
 
 import {
   projectFiles, useProjectFiles, analysis, playback, Playback, AnalysisPanel,
@@ -56,6 +60,9 @@ function MenuItem({
 }
 export function App() {
   const e = useEditor();
+  const selectedModel = e.selection?.type === "model" && e.project.models.some(m => m.id === e.selection?.id);
+  const canEditMesh = !!editableObj(e.project, e.selection, { preview: e.preview, playing: e.playing,
+    candidate: !!e.candidate, droneView: e.view === "drone" });
   useEffect(() => {
     document.title = `${e.project.name} — ${productName}`;
   }, [e.project.name]);
@@ -82,6 +89,8 @@ export function App() {
       if (!analysis) throw new UserInputError("请先加载多机路径分析模块。");
       analysis.acceptPlan(text, e, !!playback);
     });
+  const objImport = useObjImport(setFileError, () => setTab("layers"));
+  const objExport = useObjExport(setFileError);
   useEffect(() => setFileError(""), [dialog]);
   useEffect(() =>
     window.p15Desktop?.onCommand((command) => {
@@ -125,7 +134,7 @@ export function App() {
           ev.preventDefault();
           save();
         }
-        if (ev.key === "z" && !window.p15Desktop) {
+        if (ev.key.toLowerCase() === "z" && !window.p15Desktop) {
           ev.preventDefault();
           ev.shiftKey ? e.redo() : e.undo();
         }
@@ -139,6 +148,11 @@ export function App() {
         e.cancelTransform();
         e.setTool("select");
         e.setPlaying(false);
+        return;
+      }
+      if (ev.key === "Tab" && (target === document.body || target.tagName === "CANVAS") && (canEditMesh || e.editMode === "edit")) {
+        ev.preventDefault();
+        e.editMode === "edit" ? e.exitEditMode() : e.enterEditMode();
         return;
       }
       if (ev.key === "Delete" || ev.key === "Backspace") {
@@ -155,7 +169,7 @@ export function App() {
       if (keys[ev.key.toLowerCase()] && !e.candidate) {
         if ((keys[ev.key.toLowerCase()] === "rotate" && e.selection?.type === "viewpoint") ||
             (keys[ev.key.toLowerCase()] === "scale" && e.selection?.type !== "model")) return;
-        if (!manualControls && keys[ev.key.toLowerCase()] !== "select") return;
+        if (!manualControls && !selectedModel && keys[ev.key.toLowerCase()] !== "select") return;
         if (e.view === "drone") e.setView("perspective");
         e.setTool(keys[ev.key.toLowerCase()]);
         e.setPreview(false);
@@ -170,7 +184,8 @@ export function App() {
   });
   const locked = !!e.candidate;
   function chooseTool(tool: Tool) {
-    if (!manualControls && ["translate", "rotate", "scale"].includes(tool)) {
+    if (e.editMode === "edit" && !["select", "translate"].includes(tool)) return;
+    if (!manualControls && !selectedModel && ["translate", "rotate", "scale"].includes(tool)) {
       e.setMessage("请先加载手动调整模块。");
       return;
     }
@@ -304,6 +319,14 @@ export function App() {
           gridTemplateColumns: `${leftOpen ? "240px" : "0px"} minmax(0,1fr) ${rightOpen ? "272px" : "0px"}`,
         }}
       >
+        <input
+          ref={objImport.input}
+          type="file"
+          accept=".obj"
+          aria-label="选择 OBJ 文件"
+          hidden
+          onChange={event => void objImport.read(event.currentTarget.files?.[0])}
+        />
         <input
           ref={fileInput}
           type="file"
@@ -757,16 +780,21 @@ export function App() {
               label="旋转 R"
               active={e.tool === "rotate" && !e.preview}
               onClick={() => chooseTool("rotate")}
-              disabled={locked || e.selection?.type === "viewpoint"}
+              disabled={locked || e.editMode === "edit" || e.selection?.type === "viewpoint"}
             />
             <ToolButton
               icon="scale"
               label="缩放 K"
               active={e.tool === "scale" && !e.preview}
               onClick={() => chooseTool("scale")}
-              disabled={locked || e.selection?.type !== "model"}
+              disabled={locked || e.editMode === "edit" || e.selection?.type !== "model"}
             />
             <div className="toolbar-divider" />
+            <button className="mode-button" aria-label="切换编辑模式" aria-pressed={e.editMode === "edit"}
+              disabled={!canEditMesh && e.editMode !== "edit"}
+              onClick={() => e.editMode === "edit" ? e.exitEditMode() : e.enterEditMode()}>
+              {e.editMode === "edit" ? "编辑模式" : "对象模式"}
+            </button>
             <Dropdown.Root>
               <Dropdown.Trigger asChild>
                 <button
@@ -790,6 +818,13 @@ export function App() {
                     onSelect={() => e.addModel("building")}
                   >
                     内置教学楼
+                  </MenuItem>
+                  <MenuItem icon="open" disabled={locked || objImport.busy}
+                    onSelect={() => objImport.input.current?.click()}>
+                    {objImport.busy ? "正在导入 OBJ…" : "导入 OBJ…"}
+                  </MenuItem>
+                  <MenuItem icon="save" disabled={!objExport.available} onSelect={() => void objExport.exportFile()}>
+                    {objExport.busy ? "正在导出 OBJ…" : "导出所选 OBJ…"}
                   </MenuItem>
                   <MenuItem icon="cube" onSelect={() => e.addModel("box")}>
                     长方体
@@ -816,7 +851,7 @@ export function App() {
               label="添加拍摄点"
               active={e.tool === "point"}
               onClick={() => chooseTool("point")}
-              disabled={locked || !e.project.drones.length}
+              disabled={locked || e.editMode === "edit" || !e.project.drones.length}
             >
               <span className="tool-label">拍摄点</span>
             </ToolButton>
@@ -911,7 +946,7 @@ export function App() {
                 onClick={() => setRightOpen(false)}
               />
             </div>
-            <Inspector />
+            {e.editMode === "edit" ? <VertexInspector /> : selectedModel ? <SceneInspector /> : <Inspector />}
           </aside>
         )}
         <Dialog.Root

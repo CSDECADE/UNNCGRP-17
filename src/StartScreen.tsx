@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { productName, version } from "../package.json";
+import { HISTORY_LIMIT } from "./core/history";
 import { useEditor } from "./core/editor";
 import { useDocuments } from "./core/documents";
 import { Icon } from "./ui/Icon";
@@ -52,7 +53,7 @@ export function StartScreen({ onDone }: { onDone: () => void }) {
               <Icon name="building" /> 打开示例
             </button>
           </nav>
-          <p className="note">项目以 .aeproj 包保存，包含场景、最近 50 步操作历史、全部检查点和背景图片，可直接复制到其他电脑继续编辑。</p>
+          <p className="note">项目以 .aeproj 包保存，包含场景、最近 {HISTORY_LIMIT} 步操作历史、全部检查点和背景图片，可直接复制到其他电脑继续编辑。</p>
           {closable && (
             <button className="start-close" onClick={onDone}>
               返回当前项目 <kbd>Esc</kbd>

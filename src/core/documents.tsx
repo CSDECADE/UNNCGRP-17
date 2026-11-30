@@ -74,16 +74,22 @@ function useDocumentState() {
     const record = pending.current;
     if (!record) return;
     pending.current = null;
+    const report = (status: "saved" | "error") => {
+      const current = e.exportSession();
+      if (current.history === record.session.history &&
+          current.checkpoints === record.session.checkpoints &&
+          current.reconstruction === record.session.reconstruction &&
+          fileNameRef.current === record.fileName) e.setAutosaveStatus(status);
+    };
     saveAutosave(record)
-      .then(() => e.setAutosaveStatus("saved"))
+      .then(() => report("saved"))
       .catch((err) => {
-        console.error(err);
-        e.setAutosaveStatus("error");
+        if (!(err instanceof DOMException && err.name === "QuotaExceededError")) console.error(err);
+        report("error");
       });
   }
   useEffect(() => {
     if (!e.active) return;
-    e.setAutosaveStatus("saving");
     pending.current = {
       session: e.exportSession(),
       savedAt: Date.now(),
@@ -211,7 +217,8 @@ function useDocumentState() {
   async function save(saveAs = false) {
     return (
       (await guard("save", async () => {
-        projectForSave(e.project, e.candidate);
+        if (e.isTransforming) throw new UserInputError("请先完成或取消当前操作，再保存项目。");
+        projectForSave(e.committedProject, e.candidate);
         const session = e.exportSession();
         const name = session.history.present.project.name;
         createdAt.current ??= new Date().toISOString();
@@ -220,6 +227,7 @@ function useDocumentState() {
         if (d) {
           const result = await d.savePackage({ name, bytes, saveAs });
           if (!result) return false;
+          if (fileNameRef.current !== result.fileName) e.setAutosaveStatus("saving");
           setFileName(result.fileName);
           void refreshRecent();
           e.setMessage(`已保存「${result.fileName}」。`);
@@ -230,6 +238,7 @@ function useDocumentState() {
         const a = Object.assign(document.createElement("a"), { href: url, download: target });
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
+        if (fileNameRef.current !== target) e.setAutosaveStatus("saving");
         setFileName(target);
         await touchWebRecent({ name, fileName: target, bytes });
         void refreshRecent();
