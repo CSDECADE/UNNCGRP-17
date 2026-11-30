@@ -1,7 +1,8 @@
+const {readPackageProject} = require('./obj-test-documents.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-module.exports = async ({win,run,wait,click,key,snapshot,delay,input,before,dragStart,dragMove,release,control,testDir,setupRoot}) => {
+module.exports = async ({win,run,wait,click,key,snapshot,delay,input,before,dragStart,dragMove,release,control,testDir,setupRoot,resumeProject}) => {
  const checks=[];
  const upload = async (text,name) => {
   await run(`(()=>{const i=document.querySelector('input[accept=".obj"]'),d=new DataTransfer();d.items.add(new File([${JSON.stringify(text)}],${JSON.stringify(name)}));i.files=d.files;i.dispatchEvent(new Event('change',{bubbles:true}));})()`);
@@ -80,7 +81,7 @@ module.exports = async ({win,run,wait,click,key,snapshot,delay,input,before,drag
  assert.deepEqual(await snapshot(),numeric);assert.deepEqual(numeric.drones,before.drones);assert.deepEqual(numeric.viewpoints,before.viewpoints);
  checks.push('active-submesh-face-scope','mode-reset-keeps-active-object-and-submesh','vertex-mode-and-UAV-compatibility');
  const download = (filename) => new Promise((resolve,reject)=>win.webContents.session.once('will-download',(_e,item)=>{item.setSavePath(path.join(testDir,filename));item.once('done',(_e,state)=>state==='completed'?resolve():reject(new Error(state)));}));
- let saved=download('elements.json');await run(`document.querySelector('.right-topline .primary-button').click()`);await saved;assert.deepEqual(JSON.parse(fs.readFileSync(path.join(testDir,'elements.json'),'utf8')),numeric);
+ let saved=download('elements.aeproj');await run(`document.querySelector('.right-topline .primary-button').click()`);await saved;assert.deepEqual(await readPackageProject(path.join(testDir,'elements.aeproj')),numeric);
  saved=download('elements.obj');await run(`document.querySelector('[aria-label="添加模型"]').dispatchEvent(new PointerEvent('pointerdown',{button:0,pointerType:'mouse',bubbles:true}))`);await wait(`!!document.querySelector('[role="menuitem"]')`);
  await run(`[...document.querySelectorAll('[role="menuitem"]')].find(e=>e.textContent.includes('导出所选 OBJ')).click()`);await saved;
  await upload(fs.readFileSync(path.join(testDir,'elements.obj'),'utf8'),'reimport-elements.obj');
@@ -89,7 +90,7 @@ module.exports = async ({win,run,wait,click,key,snapshot,delay,input,before,drag
  await key('z',true);await delay(550);assert.deepEqual(await snapshot(),numeric);
  await click('选择 elements.obj');await click('切换编辑模式');await click('面选择');await click('预演方案');await wait(`!document.querySelector('.vertex-inspector')`);
  assert.equal(await run(`document.querySelector('[aria-label="切换编辑模式"]').disabled`),true);await click('退出预演');
- await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.reload();});await wait(`!!document.querySelector('[aria-label="选择 elements.obj"]')`);await setupRoot();assert.deepEqual(await snapshot(),numeric);
- checks.push('JSON-save-reload','OBJ-actual-file-export-reimport','preview-restriction');
+ await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.reload();});await resumeProject();await wait(`!!document.querySelector('[aria-label="选择 elements.obj"]')`);await setupRoot();assert.deepEqual(await snapshot(),numeric);
+ checks.push('package-save-reload','OBJ-actual-file-export-reimport','preview-restriction');
  return checks;
 };

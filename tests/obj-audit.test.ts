@@ -1,3 +1,4 @@
+import { startHistory } from "../src/core/history.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { analyzeRoutes } from "../src/features/analysis/route-analysis.ts";
@@ -19,7 +20,7 @@ test("audit: current route analysis and UAV poses are independent of edited OBJ 
   const { project, model, selected } = fixture(), expected = analyzeRoutes(project);
   const poses = project.drones.map(drone => [0, .37, 1].map(progress => poseAt(project, drone, progress)));
   const session = updateTransformSession(beginMeshTransformSession(project, selected)!, { elementDelta: [.25, .5, .75] });
-  const committed = commitTransformHistory({ past: [] as Project[], present: project, future: [] as Project[] }, session).present;
+  const committed = commitTransformHistory(startHistory(project), session).present.project;
   const changed: Project = { ...committed, models: committed.models.map(item => item.id === model.id
     ? { ...model, position: [100, 20, 0], rotation: 35, rotationXYZ: [20, 35, -40], scale: [.5, 3, 2] }
     : { ...item, position: [50, 0, 50], rotation: 45, size: [30, 40, 20] }) };
@@ -30,21 +31,21 @@ test("audit: current route analysis and UAV poses are independent of edited OBJ 
 
 test("audit: 65 repeated group transactions preserve immutable snapshots, enforce the 60-entry cap and export final geometry", () => {
   const { project, model, selected } = fixture(), original = structuredClone(project);
-  let history = { past: [] as Project[], present: project, future: [] as Project[] };
+  let history = startHistory(project);
   for (let i = 0; i < 65; i++) {
-    const session = beginMeshTransformSession(history.present, selected)!;
+    const session = beginMeshTransformSession(history.present.project, selected)!;
     const first = updateTransformSession(session, { elementDelta: [0, 0, .0003] });
     const final = updateTransformSession(first, { elementDelta: [0, 0, .001] });
     history = commitTransformHistory(history, final);
   }
   assert.equal(history.past.length, 60); assert.deepEqual(project, original);
-  assert.ok(Math.abs(history.past[0].objResources![0].vertices[0].position[2] - 20.005) < 1e-9);
+  assert.ok(Math.abs(history.past[0].project.objResources![0].vertices[0].position[2] - 20.005) < 1e-9);
   for (const index of [0, 1, 2, 3])
-    assert.ok(Math.abs(history.present.objResources![0].vertices[index].position[2] - 20.065) < 1e-9);
-  assert.deepEqual(history.present.objResources![0].vertices[4], project.objResources![0].vertices[4]);
-  assert.deepEqual(parseProject(serializeProject(history.present)), history.present);
-  const output = exportSelectedObj(history.present, { type: "model", id: model.id });
+    assert.ok(Math.abs(history.present.project.objResources![0].vertices[index].position[2] - 20.065) < 1e-9);
+  assert.deepEqual(history.present.project.objResources![0].vertices[4], project.objResources![0].vertices[4]);
+  assert.deepEqual(parseProject(serializeProject(history.present.project)), history.present.project);
+  const output = exportSelectedObj(history.present.project, { type: "model", id: model.id });
   const restored = prepareObjImport(emptyProject(), output.text, output.name).project.objResources![0];
-  assert.deepEqual(restored.vertices.map(v => v.position), history.present.objResources![0].vertices.map(v => v.position));
-  assert.deepEqual(restored.meshes.map(m => m.triangles), history.present.objResources![0].meshes.map(m => m.triangles));
+  assert.deepEqual(restored.vertices.map(v => v.position), history.present.project.objResources![0].vertices.map(v => v.position));
+  assert.deepEqual(restored.meshes.map(m => m.triangles), history.present.project.objResources![0].meshes.map(m => m.triangles));
 });

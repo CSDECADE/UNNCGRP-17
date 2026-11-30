@@ -1,6 +1,6 @@
 const path = require("node:path");
 const { fileError } = require("./errors.cjs");
-const { writeAtomicTextFile } = require("./files.cjs");
+const { writeFileAtomic } = require("./files.cjs");
 const MAX_OBJ_FILE_BYTES = 16_000_000;
 
 function validateObjText(text) {
@@ -11,7 +11,7 @@ function validateObjText(text) {
 async function writeObjFile(filename, text) {
   validateObjText(text);
   if (!/\.obj$/i.test(filename)) throw fileError("OBJ_EXTENSION");
-  await writeAtomicTextFile(filename, text);
+  await writeFileAtomic(filename, text);
 }
 // The dialog is injected so cancellation, validation and write errors can be tested
 // without opening an OS dialog. This route never updates the project document path.

@@ -1,3 +1,4 @@
+const {failAutosave, restoreAutosave} = require('./obj-test-documents.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -57,26 +58,23 @@ module.exports = async ({ win, run, wait, input, delay, testDir }) => {
   await run(`[...document.querySelectorAll('.group-translation button')].find(b => b.textContent === '应用平移').click()`);
   assert.deepEqual(await current(), tip);
   await wait(`!!document.querySelector('.save-dot.saved')`);
-  const stored = await run(`localStorage.getItem('p15.project.v1')`);
-  await run(`window.__historyStorageSet = Storage.prototype.setItem; Storage.prototype.setItem = function(k,v) {
-    if (k === 'p15.project.v1') throw new DOMException('Test quota', 'QuotaExceededError');
-    return window.__historyStorageSet.call(this,k,v);
-  }; void 0`);
+  const stored = await run(`window.__storedProject()`);
+  await run(failAutosave);
   try {
     await nativeHistory(false);
     await wait(`!!document.querySelector('.save-dot.saving')`);
     await wait(`!!document.querySelector('.save-dot.error')`);
     assert.deepEqual(await current(), base);
-    assert.equal(await run(`localStorage.getItem('p15.project.v1')`), stored);
-  } finally { await run(`Storage.prototype.setItem = window.__historyStorageSet; delete window.__historyStorageSet`); }
+    assert.deepEqual(await run(`window.__storedProject()`), stored);
+  } finally { await run(restoreAutosave); }
   await nativeHistory(true);
   await wait(`!!document.querySelector('.save-dot.saving')`);
   await wait(`!!document.querySelector('.save-dot.saved')`);
   assert.deepEqual(await current(), tip);
-  assert.deepEqual(await run(`JSON.parse(localStorage.getItem('p15.project.v1'))`), JSON.parse(JSON.stringify(tip)));
+  assert.deepEqual(await run(`window.__storedProject()`), JSON.parse(JSON.stringify(tip)));
   fs.writeFileSync(path.join(testDir, 'history-state.json'), JSON.stringify({passed:true,checks:[
     'native-Undo-Redo-clears-nonzero-group-delta', 'reset-clears-pending-application',
-    'dirty-status-with-history-change', 'quota-failure-preserves-old-autosave-and-live-history',
+    'dirty-status-with-history-change', 'quota-failure-preserves-old-session-and-live-history',
     'Redo-retries-autosave-and-recovers-status', 'exact-project-recovery'
   ]}, null, 2));
   fs.writeFileSync(path.join(testDir, 'history-state.png'), (await win.webContents.capturePage()).toPNG());

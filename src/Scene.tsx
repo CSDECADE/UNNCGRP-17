@@ -49,6 +49,9 @@ import { ImportedMesh } from "./features/obj-import/ObjMesh";
 import { ObjectGizmo } from "./features/obj-transform/ObjectGizmo";
 import { VertexOverlay } from "./features/mesh-edit/VertexOverlay";
 import { objRotation, objScale, radians } from "./core/obj-transform";
+import type { SparseCloud } from "./core/capture/sparseCloud";
+import { SparsePoints } from "./scene/SparsePoints";
+import { BuildingModels } from "./scene/BuildingModels";
 
 function Label({
   text,
@@ -515,7 +518,7 @@ function CameraRig() {
     />
   );
 }
-function World() {
+function World({ buildingMode }: { buildingMode?: "scene" | "reference" | "hidden" }) {
   const e = useEditor(), input = useSceneInput();
   return (
     <>
@@ -538,6 +541,7 @@ function World() {
         />
       )}
       <CameraRig />
+      <BuildingModels mode={buildingMode} />
       <ambientLight intensity={1.2} />
       <hemisphereLight args={["#d6e5ff", "#505562", 1.3]} />
       <directionalLight
@@ -680,7 +684,7 @@ class CanvasBoundary extends Component<
     );
   }
 }
-export function Scene({ Controls = Fragment }: { Controls?: ComponentType<{ children: ReactNode }> }) {
+export function Scene({ Controls = Fragment, sparseCloud, buildingMode }: { Controls?: ComponentType<{ children: ReactNode }>; sparseCloud?: SparseCloud | null; buildingMode?: "scene" | "reference" | "hidden" }) {
   const { active } = useProgress();
   const e = useEditor();
   const currentTool = useRef(e.tool);
@@ -703,7 +707,7 @@ export function Scene({ Controls = Fragment }: { Controls?: ComponentType<{ chil
           return hits.sort((a, b) => priority(b.object) - priority(a.object) || a.distance - b.distance);
         },
       })}>
-        <Controls><ObjectInputBoundary><World /><CameraPreview /></ObjectInputBoundary></Controls>
+        <Controls><ObjectInputBoundary><World buildingMode={buildingMode} />{sparseCloud && <SparsePoints cloud={sparseCloud} />}<CameraPreview /></ObjectInputBoundary></Controls>
       </Canvas>
       {e.selection?.type === "viewpoint" && !e.preview && e.view !== "drone" && (
         <><div className="camera-preview-label">拍摄点取景 · 16:9</div>

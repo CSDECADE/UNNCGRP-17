@@ -1,3 +1,4 @@
+import { startHistory } from "../src/core/history.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BoxGeometry, Mesh, MeshStandardMaterial, OrthographicCamera, PerspectiveCamera, Vector3 } from "three";
@@ -120,16 +121,16 @@ test("one vertex gesture reuses object history; cancellation, no-op and stale co
   let session = beginVertexTransformSession(project, selected)!;
   session = updateTransformSession(session, { vertexPosition: [-.2, 0, .4] });
   session = updateTransformSession(session, { vertexPosition: [-.3, 0, .5] });
-  const history = { past: [] as Project[], present: project, future: [] as Project[] };
+  const history = startHistory(project);
   const result = commitTransformHistory(history, session);
-  assert.equal(result.past.length, 1); assert.equal(result.past[0], project);
-  assert.deepEqual(result.present.objResources![0].vertices[0].position, [-.3, 0, .5]);
+  assert.equal(result.past.length, 1); assert.equal(result.past[0].project, project);
+  assert.deepEqual(result.present.project.objResources![0].vertices[0].position, [-.3, 0, .5]);
   assert.equal(commitTransformHistory(result, session), result);
   assert.equal(commitTransformHistory(history, null), history);
   assert.equal(commitTransformHistory(history, beginVertexTransformSession(project, selected)), history);
   const returned = updateTransformSession(session, { vertexPosition: [0, 0, 0] });
   assert.equal(commitTransformHistory(history, returned), history);
-  assert.deepEqual(result.past[0], project); // undo restores resource references and values
+  assert.deepEqual(result.past[0].project, project); // undo restores resource references and values
 });
 test("shared instances detach their resource once per committed gesture and undo restores original sharing", () => {
   const { project, model, resource, selected } = fixture();
@@ -142,8 +143,8 @@ test("shared instances detach their resource once per committed gesture and undo
   assert.equal(b.draft.objResources![0], resource); assert.equal(b.draft.models[1], project.models[1]);
   assert.equal(resolveVertex(b.draft, selected)?.vertex?.id, "v1");
   assert.equal(resolveVertex(b.draft, { ...selected, modelId: "copy" })?.vertex, resource.vertices[0]);
-  const history = commitTransformHistory({ past: [] as Project[], present: project, future: [] as Project[] }, b);
-  assert.equal(history.past[0].objResources!.length, 1);
+  const history = commitTransformHistory(startHistory(project), b);
+  assert.equal(history.past[0].project.objResources!.length, 1);
 });
 test("edited resources survive JSON save/restore and selected OBJ export/re-import with transforms baked once", () => {
   const { project, model, selected } = fixture();

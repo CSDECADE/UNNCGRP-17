@@ -1,3 +1,4 @@
+import { startHistory } from "../src/core/history.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Quaternion } from "three";
@@ -48,20 +49,20 @@ for (const kind of kinds) {
     assert.deepEqual(updated.size, [20, 21, 22]); // absolute dimensions, never repeatedly multiplied
     assert.equal(Object.hasOwn(updated, "scale"), false);
     assert.equal(Object.hasOwn(updated, "rotationXYZ"), false);
-    const history = { past: [] as typeof project[], present: project, future: [] as typeof project[] };
+    const history = startHistory(project);
     const committed = commitTransformHistory(history, session);
     assert.equal(committed.past.length, 1);
-    assert.equal(committed.past[0], project);
+    assert.equal(committed.past[0].project, project);
     assert.deepEqual(project, original);
-    assert.deepEqual(parseProject(serializeProject(committed.present)), committed.present);
-    assert.equal(committed.present.version, 1);
+    assert.deepEqual(parseProject(serializeProject(committed.present.project)), committed.present.project);
+    assert.equal(committed.present.project.version, 1);
     assert.equal(commitTransformHistory(history, null), history);
     assert.equal(commitTransformHistory(committed, session), committed);
-    assert.deepEqual(committed.present.drones, project.drones);
-    assert.deepEqual(committed.present.viewpoints, project.viewpoints);
-    assert.deepEqual(analyzeRoutes(committed.present), originalAnalysis);
-    assert.deepEqual(committed.present.drones.map(d => poseAt(committed.present, d, .5)), beforePlayback);
-    const numeric = beginTransformSession(committed.present, selection, options)!;
+    assert.deepEqual(committed.present.project.drones, project.drones);
+    assert.deepEqual(committed.present.project.viewpoints, project.viewpoints);
+    assert.deepEqual(analyzeRoutes(committed.present.project), originalAnalysis);
+    assert.deepEqual(committed.present.project.drones.map(d => poseAt(committed.present.project, d, .5)), beforePlayback);
+    const numeric = beginTransformSession(committed.present.project, selection, options)!;
     const dimensions = updateTransformSession(numeric, { size: [12.3456, 8.5, 6.75] });
     assert.deepEqual(dimensions.draft.models[0].size, [12.3456, 8.5, 6.75]);
     assert.deepEqual(dimensions.draft.models[0].position, updated.position);
@@ -85,7 +86,7 @@ test("hidden/locked built-ins cannot start a gesture; cancelling/no-op leaves hi
     const restricted = { ...project, models: [{ ...model, ...fields }] };
     assert.equal(beginTransformSession(restricted, selection, options), null);
   }
-  const history = { past: [], present: project, future: [] };
+  const history = startHistory(project);
   const session = beginTransformSession(project, selection, options)!;
   assert.equal(commitTransformHistory(history, session), history);
   const moved = updateTransformSession(session, { position: [3, 4, 5] });

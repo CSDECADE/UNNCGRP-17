@@ -1,7 +1,8 @@
+const {readPackageProject} = require('./obj-test-documents.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-module.exports = async ({win,run,wait,click,key,snapshot,delay,input,before,selectionOnly,dragStart,dragMove,release,control,testDir,setupRoot}) => {
+module.exports = async ({win,run,wait,click,key,snapshot,delay,input,before,selectionOnly,dragStart,dragMove,release,control,testDir,setupRoot,resumeProject}) => {
  const checks=[];
  assert.equal(await run(`document.querySelector('[aria-label="切换编辑模式"]').disabled`),true);
  const text='v 40 15 20\nv 44 15 20\nv 44 19 20\nv 40 19 20\nv 40 15 20\no A\nf 1 2 3\nf 1 3 4\nf 5 4 3\no B\nf 1 4 3';
@@ -73,9 +74,9 @@ module.exports = async ({win,run,wait,click,key,snapshot,delay,input,before,sele
  await input('顶点局部 Z',21);const numeric=await snapshot();
  assert.equal(numeric.objResources[0].vertices[2].position[2],21);
  assert.deepEqual(numeric.models.find(m=>m.id===model.id),objectModel);
- const saved=new Promise((resolve,reject)=>win.webContents.session.once('will-download',(_e,item)=>{item.setSavePath(path.join(testDir,'edited-project.json'));item.once('done',(_e,state)=>state==='completed'?resolve():reject(new Error(state)));}));
+ const saved=new Promise((resolve,reject)=>win.webContents.session.once('will-download',(_e,item)=>{item.setSavePath(path.join(testDir,'edited-project.aeproj'));item.once('done',(_e,state)=>state==='completed'?resolve():reject(new Error(state)));}));
  await run(`document.querySelector('.right-topline .primary-button').click()`);await saved;
- assert.deepEqual(JSON.parse(fs.readFileSync(path.join(testDir,'edited-project.json'),'utf8')),numeric);
+ assert.deepEqual(await readPackageProject(path.join(testDir,'edited-project.aeproj')),numeric);
  const downloaded=new Promise((resolve,reject)=>win.webContents.session.once('will-download',(_e,item)=>{item.setSavePath(path.join(testDir,'edited-vertices.obj'));item.once('done',(_e,state)=>state==='completed'?resolve():reject(new Error(state)));}));
  await run(`document.querySelector('[aria-label="添加模型"]').dispatchEvent(new PointerEvent('pointerdown',{button:0,pointerType:'mouse',bubbles:true}))`);
  await wait(`!!document.querySelector('[role="menuitem"]')`);
@@ -90,8 +91,8 @@ module.exports = async ({win,run,wait,click,key,snapshot,delay,input,before,sele
  await click('锁定 vertex.obj');await delay(100);assert.equal(await run(`document.querySelector('[aria-label="切换编辑模式"]').disabled`),true);await click('解锁 vertex.obj');
  await click('隐藏 vertex.obj');await delay(100);assert.equal(await run(`document.querySelector('[aria-label="切换编辑模式"]').disabled`),true);await click('显示 vertex.obj');await delay(550);
  assert.deepEqual((await snapshot()).drones,before.drones);assert.deepEqual((await snapshot()).viewpoints,before.viewpoints);
- checks.push('numeric-local-edit','JSON-save-and-OBJ-export-round-trip','preview-lock-hidden-UAV-restrictions');
- await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.reload();});
+ checks.push('numeric-local-edit','package-save-and-OBJ-export-round-trip','preview-lock-hidden-UAV-restrictions');
+ await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.reload();});await resumeProject();
  await wait(`!!document.querySelector('[aria-label="选择 vertex.obj"]')`);await setupRoot();
  assert.deepEqual(await snapshot(),numeric);assert.equal(await run(`document.querySelector('[aria-label="切换编辑模式"]').getAttribute('aria-pressed')`),'false');
  fs.writeFileSync(path.join(testDir,'edit.png'),(await win.webContents.capturePage()).toPNG());
@@ -106,8 +107,10 @@ module.exports = async ({win,run,wait,click,key,snapshot,delay,input,before,sele
  checks.push('actual-file-reimport-after-vertex-edit');
  // A shared resource can fit initially but exceed 5 MB when detached for one instance.
  // Verify the editor rejects completion atomically, including history and inspector text.
- await run(`(()=>{const p=${JSON.stringify(numeric)};p.models=p.models.filter(m=>m.kind==='obj');p.models.push({...p.models[0],id:'capacity-copy',name:'capacity-copy.obj',position:[100,20,0]});const r=p.objResources[0];for(let n=0;n<50000;n++)r.vertices.push({id:'padding-'+n+'xxxxxxxxxxxxxxxxxxxx',position:[0,0,0]});const i=document.querySelector('input[accept=".json,.p15"]'),d=new DataTransfer();d.items.add(new File([JSON.stringify(p)],'capacity.json'));i.files=d.files;i.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ await run(`(()=>{const p=${JSON.stringify(numeric)};p.models=p.models.filter(m=>m.kind==='obj');p.models.push({...p.models[0],id:'capacity-copy',name:'capacity-copy.obj',position:[100,20,0]});const r=p.objResources[0];for(let n=0;n<50000;n++)r.vertices.push({id:'padding-'+n+'xxxxxxxxxxxxxxxxxxxx',position:[0,0,0]});const i=document.querySelector('input[accept=".aeproj,.json"]'),d=new DataTransfer();d.items.add(new File([JSON.stringify(p)],'capacity.json'));i.files=d.files;i.dispatchEvent(new Event('change',{bubbles:true}));})()`);
  await wait(`!!document.querySelector('[aria-label="选择 capacity-copy.obj"]')`);await click('选择 vertex.obj');await key('f');await delay(100);await click('切换编辑模式');
+ await wait(`window.__storedProject().then(p => p?.models.some(m => m.id === 'capacity-copy'))`);
+ const capacityBase = await snapshot();
  await wait(`!!document.querySelector('.vertex-inspector') && !!window.__root.getState().scene.getObjectByName('edit-vertices')`);await delay(200);
  const local=numeric.objResources[0].vertices[0].position;
  const p=await run(`(()=>{const root=window.__root.getState(),o=root.scene.getObjectByName('model-${model.id}');o.updateWorldMatrix(true,true);const p=o.position.clone().set(...${JSON.stringify(local)}).applyMatrix4(o.matrixWorld).project(root.camera),r=root.gl.domElement.getBoundingClientRect();return{x:Math.round(r.x+(p.x+1)*r.width/2),y:Math.round(r.y+(1-p.y)*r.height/2)};})()`);
@@ -117,12 +120,12 @@ module.exports = async ({win,run,wait,click,key,snapshot,delay,input,before,sele
  await input('顶点局部 Z',local[2]+.2);await wait(`document.body.textContent.includes('变换未应用')`);
  assert.equal(await run(`document.querySelector('[aria-label="顶点局部 Z"]').value`),oldValue);
  await click('切换编辑模式');await run('document.activeElement?.blur()');await key('z',true);await delay(550);
- assert.deepEqual(await snapshot(),numeric); // undo removes only the capacity-project load
+ assert.deepEqual(await snapshot(),capacityBase); // opening JSON starts a new session
  checks.push('shared-resource-detachment-capacity-failure-atomic-history');
- await run(`(()=>{const p=${JSON.stringify(numeric)};p.models=p.models.filter(m=>m.kind==='obj');p.models.push({...p.models[0],id:'editable-copy',name:'editable-copy.obj',position:[100,30,0]});const i=document.querySelector('input[accept=".json,.p15"]'),d=new DataTransfer();d.items.add(new File([JSON.stringify(p)],'shared.json'));i.files=d.files;i.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ await run(`(()=>{const p=${JSON.stringify(numeric)};p.models=p.models.filter(m=>m.kind==='obj');p.models.push({...p.models[0],id:'editable-copy',name:'editable-copy.obj',position:[100,30,0]});const i=document.querySelector('input[accept=".aeproj,.json"]'),d=new DataTransfer();d.items.add(new File([JSON.stringify(p)],'shared.json'));i.files=d.files;i.dispatchEvent(new Event('change',{bubbles:true}));})()`);
  await wait(`!!document.querySelector('[aria-label="选择 editable-copy.obj"]')`);await click('选择 editable-copy.obj');await key('f');await delay(100);await click('切换编辑模式');
  await wait(`!!window.__root.getState().scene.getObjectByName('edit-vertices')`);await delay(200);
- await wait(`JSON.parse(localStorage.getItem('p15.project.v1')).models.some(m=>m.id==='editable-copy')`);
+ await wait(`window.__storedProject().then(p=>p?.models.some(m=>m.id==='editable-copy'))`);
  const sharedBase=await snapshot();
  const buffers = id => run(`window.__root.getState().scene.getObjectByName('model-${id}').children.filter(o=>o.isMesh&&o.material.isMeshStandardMaterial).map(o=>o.geometry.uuid)`);
  const copyBuffers=await buffers('editable-copy'), originalBuffers=await buffers(model.id);

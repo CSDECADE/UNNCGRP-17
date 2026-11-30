@@ -1,3 +1,4 @@
+import { startHistory } from "../src/core/history.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createRequire } from "node:module";
@@ -109,12 +110,12 @@ test("object transform history and candidate plans preserve resources without mo
     { target: "position", snap: 0, lockHeight: false });
   assert.ok(session);
   const edited = updateTransformSession(session, { position: [10, 0, 0] });
-  const history = commitTransformHistory({ past: [] as Project[], present: project, future: [] as Project[] }, edited);
-  assert.equal(history.past[0], project);
-  assert.deepEqual(history.present.viewpoints, project.viewpoints);
-  assert.deepEqual(history.present.drones, project.drones);
-  assert.equal(history.present.objResources, project.objResources);
-  assert.deepEqual(parseProject(serializeProject(history.present)).objResources, project.objResources);
+  const history = commitTransformHistory(startHistory(project), edited);
+  assert.equal(history.past[0].project, project);
+  assert.deepEqual(history.present.project.viewpoints, project.viewpoints);
+  assert.deepEqual(history.present.project.drones, project.drones);
+  assert.equal(history.present.project.objResources, project.objResources);
+  assert.deepEqual(parseProject(serializeProject(history.present.project)).objResources, project.objResources);
   const candidate = importPlan(JSON.stringify({ version: 1, viewpoints: project.viewpoints }), project);
   assert.deepEqual(candidate.objResources, project.objResources);
   assert.equal(candidate.version, 2);

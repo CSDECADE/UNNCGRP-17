@@ -1,3 +1,4 @@
+import { startHistory } from "../src/core/history.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Vector3 } from "three";
@@ -106,17 +107,17 @@ for (const kind of ["vertex", "edge", "face"] as const) {
   });
   test(`${kind} group: one history entry, cancel/no-op/stale safety, JSON save and baked OBJ re-import`, () => {
     const { project, kinds } = fixture(), selected = withSelectionElements(kinds[kind][0], kinds[kind].slice(0, 2));
-    const history = { past: [] as Project[], present: project, future: [] as Project[] }, session = beginMeshTransformSession(project, selected)!;
+    const history = startHistory(project), session = beginMeshTransformSession(project, selected)!;
     const edited = updateTransformSession(session, { elementDelta: [.25, .5, 1] });
     const committed = commitTransformHistory(history, edited); assert.equal(committed.past.length, 1);
-    assert.equal(committed.past[0], project); assert.equal(commitTransformHistory(committed, edited), committed);
+    assert.equal(committed.past[0].project, project); assert.equal(commitTransformHistory(committed, edited), committed);
     assert.equal(commitTransformHistory(history, null), history);
     assert.equal(commitTransformHistory(history, updateTransformSession(edited, { elementDelta: [0, 0, 0] })), history);
-    assert.deepEqual(parseProject(serializeProject(committed.present)), committed.present);
-    const file = exportSelectedObj(committed.present, { type: "model", id: selected.modelId });
+    assert.deepEqual(parseProject(serializeProject(committed.present.project)), committed.present.project);
+    const file = exportSelectedObj(committed.present.project, { type: "model", id: selected.modelId });
     const restored = prepareObjImport(emptyProject(), file.text, file.name).project.objResources![0];
-    restored.vertices.forEach((v, i) => close(v.position, committed.present.objResources![0].vertices[i].position));
-    assert.deepEqual(restored.meshes.map(m => m.triangles), committed.present.objResources![0].meshes.map(m => m.triangles));
+    restored.vertices.forEach((v, i) => close(v.position, committed.present.project.objResources![0].vertices[i].position));
+    assert.deepEqual(restored.meshes.map(m => m.triangles), committed.present.project.objResources![0].meshes.map(m => m.triangles));
     assert.ok(!file.text.includes('additional'));
   });
   test(`${kind} group: shared-resource isolation, invalid samples and hidden/locked/playback restrictions are atomic`, () => {

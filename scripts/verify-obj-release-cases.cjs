@@ -1,5 +1,6 @@
+const {readPackageProject, uploadPackage} = require('./obj-test-documents.cjs');
 const assert=require('node:assert/strict'),{createHash}=require('node:crypto'),fs=require('node:fs'),path=require('node:path');
-module.exports=async({win,run,wait,delay,click,key,input,dragStart,dragMove,release,setupRoot,testDir})=>{
+module.exports=async({win,run,wait,delay,click,key,input,dragStart,dragMove,release,setupRoot,resumeProject,testDir})=>{
  const scenario=process.env.OBJ_RELEASE_SCENARIO||'authored',record={scenario,conditions:{build:'Vite development',hiddenWindow:true},checks:[]};
  const init=()=>run(`(()=>{const s=window.__release5d={};s.editor=()=>{const el=document.querySelector('main'),k=Object.keys(el).find(k=>k.startsWith('__reactFiber$'));for(let n=el[k];n;n=n.return)for(const f of[n,n.alternate])for(let d=f?.dependencies?.firstContext;d;d=d.next){const e=d.memoizedValue;if(e?.readProject&&e?.beginMeshTransform)return e;}throw new Error('Editor not found')};})()`);
  const frame=code=>run(`(async()=>{${code};await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));})()`);
@@ -57,14 +58,14 @@ module.exports=async({win,run,wait,delay,click,key,input,dragStart,dragMove,rele
   const finished=await run(`(()=>{const e=window.__release5d.editor();if(!e.beginMeshTransform()||!e.updateTransform({elementDelta:[0,0,.001]}))throw new Error('Valid preview setup failed');return e.finishTransform()})()`);
   assert.equal(finished,false);assert.equal(JSON.stringify(await project()),original);record.checks.push('near-limit-group-commit-rejected-atomically');
   await run(`window.__release5d.editor().exitEditMode()`);await frame('');
-  let saved=download('near-project.json');await run(`document.querySelector('.right-topline .primary-button').click()`);await saved;
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(testDir,'near-project.json'),'utf8')),JSON.parse(original));
+  let saved=download('near-project.aeproj');await run(`document.querySelector('.right-topline .primary-button').click()`);await saved;
+  assert.deepEqual(await readPackageProject(path.join(testDir,'near-project.aeproj')),JSON.parse(original));
   await upload(fixtures.architecturalObj({windows:1350}),'over.obj');await wait(`document.body.textContent.includes('OBJ 导入失败')`);assert.equal(JSON.stringify(await project()),original);
   await run(`(()=>{const e=window.__release5d.editor();if(!e.beginTransform({type:'model',id:window.__release5d.modelId})||!e.updateTransform({rotationXYZ:[20,35,-40],scale:[.5,1.5,2]})||!e.finishTransform())throw new Error('Object transform failed')})()`);await frame('');
   const transformed=JSON.stringify(await project());let downloads=0;const counter=()=>downloads++;win.webContents.session.on('will-download',counter);
   try{await menuExport();await wait(`[...document.querySelectorAll('[role="alert"]')].some(e=>e.textContent.includes('导出失败'))`);await delay(200);assert.equal(downloads,0);assert.equal(JSON.stringify(await project()),transformed);}finally{win.webContents.session.removeListener('will-download',counter);}
   record.exportError=await run(`[...document.querySelectorAll('[role="alert"]')].map(e=>e.textContent).filter(t=>t.includes('导出失败'))`);
-  await upload(fs.readFileSync(path.join(testDir,'near-project.json'),'utf8'),'near-project.json','input[accept=".json,.p15"]');await delay(800);assert.equal(JSON.stringify(await project()),original);
+  await uploadPackage(run,path.join(testDir,'near-project.aeproj'));await delay(800);assert.equal(JSON.stringify(await project()),original);
   record.checks.push('near-limit-download-restore','over-limit-import-rollback','baked-export-budget-failure-no-write');
  }else {
   await input('位置 X',100);await input('位置 Y',20);await key('f');await delay(200);
@@ -81,20 +82,20 @@ module.exports=async({win,run,wait,delay,click,key,input,dragStart,dragMove,rele
   const beforeCancel=JSON.stringify((await project()).objResources);await click('移动 M');let s=await dragStart('Y'),end=await dragMove(s);await key('Escape');await release(end);assert.equal(JSON.stringify((await project()).objResources),beforeCancel);
   await run(`window.__release5d.editor().exitEditMode()`);await frame('');
   record.firstTopologyMs=await run(`window.__release5d.firstTopologyMs??null`);const final=await project();assert.deepEqual(final.drones,initial.drones);assert.deepEqual(final.viewpoints,initial.viewpoints);
-  let saved=download('release-project.json');await run(`document.querySelector('.right-topline .primary-button').click()`);await saved;
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(testDir,'release-project.json'),'utf8')),JSON.parse(JSON.stringify(final)));
+  let saved=download('release-project.aeproj');await run(`document.querySelector('.right-topline .primary-button').click()`);await saved;
+  assert.deepEqual(await readPackageProject(path.join(testDir,'release-project.aeproj')),JSON.parse(JSON.stringify(final)));
   saved=download('release-edited.obj');await menuExport();await saved;
   await upload(fs.readFileSync(path.join(testDir,'release-edited.obj'),'utf8'),'roundtrip-release.obj');await wait(`!!document.querySelector('[aria-label="选择 roundtrip-release.obj"]')`);await delay(750);
   const round=await project(),model=final.models.find(x=>x.id===m.id),resource=final.objResources.find(r=>r.id===model.resourceId),newModel=round.models.find(x=>x.name==='roundtrip-release.obj'),newResource=round.objResources.find(r=>r.id===newModel.resourceId);
   const {Vector3,Matrix4,Quaternion,Euler}=await import('three');const matrix=new Matrix4().compose(new Vector3(...model.position),new Quaternion().setFromEuler(new Euler(...(model.rotationXYZ??[0,model.rotation,0]).map(n=>n*Math.PI/180),'XYZ')),new Vector3(...(model.scale??[1,1,1])));
   resource.vertices.forEach((v,i)=>assert.ok(new Vector3(...v.position).applyMatrix4(matrix).distanceTo(new Vector3(...newResource.vertices[i].position))<1e-8));
   assert.deepEqual(newModel.position,[0,0,0]);assert.deepEqual(newResource.meshes.map(x=>x.triangles),resource.meshes.map(x=>x.triangles));
-  await upload(fs.readFileSync(path.join(testDir,'release-project.json'),'utf8'),'release-project.json','input[accept=".json,.p15"]');await delay(800);
+  await uploadPackage(run,path.join(testDir,'release-project.aeproj'));await delay(800);
   assert.deepEqual(JSON.parse(JSON.stringify(await project())),JSON.parse(JSON.stringify(final)));
-  await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.reload()});await setupRoot();await init();await wait(`!!document.querySelector('[aria-label="选择 release-building.obj"]')`);
+  await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.reload()});await resumeProject();await setupRoot();await init();await wait(`!!document.querySelector('[aria-label="选择 release-building.obj"]')`);
   assert.deepEqual(JSON.parse(JSON.stringify(await project())),JSON.parse(JSON.stringify(final)));
   await click('选择 release-building.obj');await key('f');await delay(400);
-  record.checks.push('authored-derivative-native-object-TRS','authored-derivative-vertex-edge-face-native-groups','undo-redo-cancel','actual-JSON-OBJ-download-restore-reimport','baked-once-world-equivalence','UAV-data-unchanged');
+  record.checks.push('authored-derivative-native-object-TRS','authored-derivative-vertex-edge-face-native-groups','undo-redo-cancel','actual-package-OBJ-download-restore-reimport','baked-once-world-equivalence','UAV-data-unchanged');
  }
  record.firstTopologyMs??=await run(`window.__release5d.firstTopologyMs??null`);
  fs.writeFileSync(path.join(testDir,'release.json'),JSON.stringify(record,null,2));fs.writeFileSync(path.join(testDir,'release.png'),(await win.webContents.capturePage()).toPNG());

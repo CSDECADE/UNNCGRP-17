@@ -1,3 +1,4 @@
+const {enterProject} = require('./obj-test-documents.cjs');
 // Production-bundle pressure probe. Test-only context access; no Vite source imports.
 const {app,BrowserWindow}=require('electron'),fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),{createHash}=require('node:crypto');
 const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'aero-release-production-'));
@@ -10,7 +11,7 @@ app.whenReady().then(async()=>{
  const report={build:'production',hiddenWindow:true,intervalMs:Number(process.env.OBJ_RELEASE_KEY_INTERVAL||50),batch:Number(process.env.OBJ_RELEASE_KEY_BATCH||0),errors};
  try{
   await win.loadURL(process.argv[2]||'http://127.0.0.1:5181/');
-  for(let i=0;i<200;i++){if(await run(`!!document.querySelector('canvas')`))break;await delay(30)}
+  await enterProject(run);
   const {auditGrid}=await import('./obj-audit-fixtures.mjs'),fixture=auditGrid(150,{attributes:true});
   await run(`(()=>{const el=document.querySelector('main'),k=Object.keys(el).find(k=>k.startsWith('__reactFiber$'));for(let n=el[k];n;n=n.return)for(const f of[n,n.alternate])for(let d=f?.dependencies?.firstContext;d;d=d.next)if(d.memoizedValue?.readProject){window.__getEditor=()=>{for(let n=el[k];n;n=n.return)for(const f of[n,n.alternate])for(let d=f?.dependencies?.firstContext;d;d=d.next)if(d.memoizedValue?.readProject)return d.memoizedValue;throw Error('Context missing')};return;}throw Error('Context missing')})()`);
   await run(`window.__getEditor().replace(${JSON.stringify(fixture.project)})`);await delay(750);

@@ -1,3 +1,4 @@
+import { startHistory } from "../src/core/history.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DoubleSide, Group, Mesh, MeshStandardMaterial, OrthographicCamera, PerspectiveCamera, Vector3 } from "three";
@@ -114,15 +115,15 @@ for (const kind of ["edge", "face"] as const) {
     const f = fixture(), selected = f[kind], target = resolveElement(f.project, selected)!;
     const session = beginMeshTransformSession(f.project, selected)!;
     const edited = updateTransformSession(session, { elementPosition: target.pivot!.map((n, i) => n + [.2, .1, .7][i]) });
-    const history = { past: [] as Project[], present: f.project, future: [] as Project[] };
+    const history = startHistory(f.project);
     assert.equal(commitTransformHistory(history, session), history); assert.equal(commitTransformHistory(history, null), history);
     const committed = commitTransformHistory(history, edited); assert.equal(committed.past.length, 1);
     assert.equal(commitTransformHistory(committed, edited), committed);
     assert.equal(commitTransformHistory(history, updateTransformSession(edited, { elementPosition: target.pivot })), history);
-    assert.deepEqual(parseProject(serializeProject(committed.present)), committed.present);
-    const file = exportSelectedObj(committed.present, { type: "model", id: f.model.id });
+    assert.deepEqual(parseProject(serializeProject(committed.present.project)), committed.present.project);
+    const file = exportSelectedObj(committed.present.project, { type: "model", id: f.model.id });
     const restored = prepareObjImport(emptyProject(), file.text, file.name).project.objResources![0];
-    restored.vertices.forEach((v, i) => close(v.position, committed.present.objResources![0].vertices[i].position));
+    restored.vertices.forEach((v, i) => close(v.position, committed.present.project.objResources![0].vertices[i].position));
     assert.deepEqual(restored.meshes.map(m => m.triangles), f.resource.meshes.map(m => m.triangles));
     assert.deepEqual(restored.meshes.map(m => m.uvs), f.resource.meshes.map(m => m.uvs));
   });

@@ -1,3 +1,4 @@
+import { startHistory } from "../src/core/history.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Vector3 } from "three";
@@ -78,20 +79,20 @@ test("numerical edits and gizmo compensation preserve the same off-origin centre
 
 test("one completed gesture makes one history entry; no-op, cancelled and stale gestures make none", () => {
   const { project, model } = fixture();
-  const history = { past: [] as Project[], present: project, future: [] as Project[] };
+  const history = startHistory(project);
   let draft = session(project, model);
   for (let i = 1; i <= 10; i++) draft = updateTransformSession(draft, { position: [i, 0, 0] });
-  assert.equal(history.present, project);
+  assert.equal(history.present.project, project);
   const committed = commitTransformHistory(history, draft);
   assert.equal(committed.past.length, 1);
-  assert.equal(committed.past[0], project);
-  assert.deepEqual(selected(committed.present, model.id).position, [10, 0, 0]);
+  assert.equal(committed.past[0].project, project);
+  assert.deepEqual(selected(committed.present.project, model.id).position, [10, 0, 0]);
   assert.equal(commitTransformHistory(history, null), history);
   assert.equal(commitTransformHistory(history, session(project, model)), history);
   assert.equal(commitTransformHistory(committed, draft), committed);
   const undone = { past: [], present: committed.past[0], future: [committed.present] };
-  assert.deepEqual(selected(undone.present, model.id), model);
-  assert.deepEqual(selected(undone.future[0], model.id).position, [10, 0, 0]);
+  assert.deepEqual(selected(undone.present.project, model.id), model);
+  assert.deepEqual(selected(undone.future[0].project, model.id).position, [10, 0, 0]);
   const restored = updateTransformSession(draft, { position: model.position });
   assert.equal(commitTransformHistory(history, restored), history);
 });

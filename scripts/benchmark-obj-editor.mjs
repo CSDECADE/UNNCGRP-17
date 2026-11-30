@@ -1,3 +1,4 @@
+import { startHistory } from "../src/core/history.ts";
 import { performance } from 'node:perf_hooks';
 import { cpus, platform, arch, totalmem } from 'node:os';
 import { execFileSync } from 'node:child_process';
@@ -69,7 +70,7 @@ for (const [n, attributes, submeshes] of [[25, false, 1], [70, false, 1], [150, 
     const selected = auditSelection(fixture, mode, count, meshEdges, withSelectionElements), target = resolveElement(project, selected);
     const members = selectionElements(selected), one = members[0], session = beginMeshTransformSession(project, selected);
     const edited = updateTransformSession(session, { elementDelta: [0, 0, .01] });
-    const history = { past: [], present: project, future: [] };
+    const history = startHistory(project);
     const workload = { mode, count: members.length, vertices: target.indices.length, affectedTriangles: resource.meshes.reduce((sum, mesh) => sum +
       Array.from({ length: mesh.triangles.length / 3 }, (_, i) => mesh.triangles.slice(i * 3, i * 3 + 3).some(index => target.indices.includes(index))).filter(Boolean).length, 0), operations: {} };
     row.workloads.push(workload); const times = workload.operations;
@@ -79,7 +80,7 @@ for (const [n, attributes, submeshes] of [[25, false, 1], [70, false, 1], [150, 
     times.previewAbsolute = measure(() => translateMeshElement(project, selected, target.pivot.map((v, i) => v + (i === 2 ? .01 : 0)), 'copy'));
     times.previewDelta = measure(() => updateTransformSession(session, { elementDelta: [0, 0, .01] }));
     times.commitHistoryOnly = measure(() => commitTransformHistory(history, edited));
-    times.commitWithSerialization = measure(() => { const next = commitTransformHistory(history, edited); serializeProject(next.present); });
+    times.commitWithSerialization = measure(() => { const next = commitTransformHistory(history, edited); serializeProject(next.present.project); });
   }
   for (const geometry of geometries) geometry.dispose(); material.dispose();
   console.error(`Benchmarked ${row.triangles} triangles, attributes=${attributes}, submeshes=${submeshes}`);
@@ -90,10 +91,10 @@ if (args.includes('--memory')) {
   for (const attributes of [false, true]) {
     global.gc(); const fixture = auditGrid(150, { attributes });
     const selected = auditSelection(fixture, 'edge', 100, meshEdges, withSelectionElements);
-    let history = { past: [], present: fixture.project, future: [] };
+    let history = startHistory(fixture.project);
     global.gc(); const baseline = process.memoryUsage().heapUsed;
     for (let i = 0; i < 60; i++) {
-      const session = beginMeshTransformSession(history.present, selected);
+      const session = beginMeshTransformSession(history.present.project, selected);
       history = commitTransformHistory(history, updateTransformSession(session, { elementDelta: [0, 0, .001] }));
     }
     global.gc(); const retainedMiB = (process.memoryUsage().heapUsed - baseline) / 2 ** 20;

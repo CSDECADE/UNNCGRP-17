@@ -1,3 +1,4 @@
+const {enterProject, readPackageProject} = require('./obj-test-documents.cjs');
 const { app, BrowserWindow } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -17,7 +18,7 @@ app.whenReady().then(async () => {
  const wait = async code => { for(let i=0;i<200;i++){ if(await run(code)) return; await delay(30); } throw new Error('Timed out: '+code); };
  const click = label => run(`document.querySelector('[aria-label="${label}"]').click()`);
  const key = (key, ctrl=false, shift=false) => run(`document.body.dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},ctrlKey:${ctrl},shiftKey:${shift},bubbles:true}))`);
- const snapshot = () => run("JSON.parse(localStorage.getItem('p15.project.v1'))");
+ const snapshot = () => run("window.__storedProject()");
  const model = async () => (await snapshot()).models.find(m=>m.kind==='obj');
  const close = (actual, expected, eps=1e-5) => actual.forEach((n,i)=>assert.ok(Math.abs(n-expected[i])<eps,`${actual} != ${expected}`));
  const input = async (label, value) => {
@@ -79,13 +80,13 @@ app.whenReady().then(async () => {
  };
  try {
   await win.loadURL(process.argv[2]||'http://127.0.0.1:5176/');
-  await wait("!!document.querySelector('canvas') && !!localStorage.getItem('p15.project.v1')");
+  await enterProject(run);
   await setupRoot();
   const before=await snapshot();
   if(['builtin','export','edit-selection','edit','elements','multi-selection','multi','audit','memory','release','history'].includes(process.argv[3])){
    const cases=process.argv[3]==='history'?'./verify-history-state-cases.cjs':process.argv[3]==='release'?'./verify-obj-release-cases.cjs':process.argv[3]==='memory'?'./benchmark-history-ui-cases.cjs':process.argv[3]==='audit'?'./benchmark-obj-editor-ui-cases.cjs':process.argv[3].startsWith('multi')?'./verify-mesh-multiselect-cases.cjs':process.argv[3]==='elements'?'./verify-mesh-elements-cases.cjs':process.argv[3].startsWith('edit')?'./verify-mesh-edit-cases.cjs':process.argv[3]==='export'?'./verify-obj-export-cases.cjs':'./verify-builtin-transform-cases.cjs';
    const checks=await require(cases)({win,run,wait,click,key,snapshot,delay,input,
-    dragStart,dragMove,release,setupRoot,control,before,testDir,selectionOnly:['edit-selection','multi-selection'].includes(process.argv[3])});
+    dragStart,dragMove,release,setupRoot,control,before,testDir,resumeProject:()=>enterProject(run,true),selectionOnly:['edit-selection','multi-selection'].includes(process.argv[3])});
    assert.equal(errors.length,0,JSON.stringify(errors));
    const screenshot=process.argv[3]==='history'?'history-state.png':process.argv[3]==='release'?'release.png':process.argv[3]==='memory'?'memory.png':process.argv[3]==='audit'?'audit.png':process.argv[3].startsWith('multi')?'multi.png':process.argv[3]==='elements'?'elements.png':process.argv[3]==='edit-selection'?'edit-selection.png':process.argv[3]==='export'?'export.png':process.argv[3]==='edit'?'edit.png':'builtins.png';
    console.log(JSON.stringify({passed:true,checks,screenshot:path.join(testDir,screenshot)}));
@@ -162,15 +163,16 @@ app.whenReady().then(async () => {
   assert.equal(await run("document.querySelector('input[aria-label=\"位置 X\"]').disabled"),true);
   await run("[...document.querySelectorAll('.candidate-banner button')].find(e=>e.textContent.includes('取消')).click()");
   await click('缩放 K');await wait(`!!(${control}?.object)`);
-  await wait("JSON.parse(localStorage.getItem('p15.project.v1')).models.some(m=>m.kind==='obj'&&m.visible&&!m.locked)");
+  await wait("window.__storedProject().then(p=>p?.models.some(m=>m.kind==='obj'&&m.visible&&!m.locked))");
   const transformed=await snapshot();
   assert.deepEqual(transformed.objResources,originalResources);
   assert.deepEqual(transformed.drones,before.drones);assert.deepEqual(transformed.viewpoints,before.viewpoints);
   fs.writeFileSync(path.join(testDir,'transformed.png'),(await win.webContents.capturePage()).toPNG());
-  const saved=new Promise((resolve,reject)=>win.webContents.session.once('will-download',(_e,item)=>{item.setSavePath(path.join(testDir,'transformed.json'));item.once('done',(_e,state)=>state==='completed'?resolve():reject(new Error(state)));}));
+  const saved=new Promise((resolve,reject)=>win.webContents.session.once('will-download',(_e,item)=>{item.setSavePath(path.join(testDir,'transformed.aeproj'));item.once('done',(_e,state)=>state==='completed'?resolve():reject(new Error(state)));}));
   await run("document.querySelector('.right-topline .primary-button').click()");await saved;
-  const disk=JSON.parse(fs.readFileSync(path.join(testDir,'transformed.json'),'utf8'));assert.deepEqual(disk,transformed);
+  const disk=await readPackageProject(path.join(testDir,'transformed.aeproj'));assert.deepEqual(disk,transformed);
   await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.reload();});
+  await enterProject(run,true);
   await wait("!!document.querySelector('[aria-label=\"选择 transform.obj\"]')");await setupRoot();await wait(`!!window.__root.getState().scene.getObjectByName('model-${initial.id}')`);await click('选择 transform.obj');
   close((await model()).rotationXYZ,uniform.rotationXYZ);close((await model()).scale,uniform.scale);
   close(await run(`window.__root.getState().scene.getObjectByName('model-${initial.id}').scale.toArray()`),uniform.scale);

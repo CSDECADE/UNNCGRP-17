@@ -1,3 +1,4 @@
+import { startHistory } from "../src/core/history.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { emptyProject, parseProject, serializeProject } from "../src/core/project.ts";
@@ -100,10 +101,10 @@ test("copy-on-write, cancellation and undo/redo retain correct topology and inde
   const f = fixture(), cached = meshEdges(f.resource, f.selected.meshId);
   const shared = { ...f.project, models: [...f.project.models, { ...f.model, id: "other-instance" }] };
   const group = withSelectionElements(f.selected, [f.selected, { ...f.selected, vertexId: "v2" }]);
-  let history = { past: [] as Project[], present: shared, future: [] as Project[] };
+  let history = startHistory(shared);
   const original = structuredClone(shared);
   for (let i = 0; i < 4; i++) {
-    const session = beginMeshTransformSession(history.present, group)!;
+    const session = beginMeshTransformSession(history.present.project, group)!;
     const preview = updateTransformSession(session, { elementDelta: [0, 0, .1] });
     const model = preview.draft.models[0]; assert.equal(model.kind, "obj");
     if (model.kind !== "obj") throw new Error("fixture");
@@ -113,8 +114,8 @@ test("copy-on-write, cancellation and undo/redo retain correct topology and inde
     assert.equal(commitTransformHistory(history, null), history); // cancellation adds nothing
     history = commitTransformHistory(history, preview);
   }
-  const final = history.present;
-  for (const restored of [...history.past, final, ...history.past.slice().reverse(), final]) {
+  const final = history.present.project;
+  for (const restored of [...history.past.map(entry => entry.project), final, ...history.past.map(entry => entry.project).reverse(), final]) {
     const target = resolveElement(restored, group)!;
     assert.equal(meshEdges(target.resource, group.meshId), cached);
     assert.deepEqual(target.pivot, target.indices.reduce((sum, index) => sum.map((n, axis) => n + target.resource.vertices[index].position[axis] / target.indices.length), [0, 0, 0]));

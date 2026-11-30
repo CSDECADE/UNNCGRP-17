@@ -1,3 +1,4 @@
+const {readPackageProject} = require('./obj-test-documents.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -78,12 +79,12 @@ module.exports = async ({win,run,wait,click,key,snapshot,delay,input,dragStart,d
  restoredPositions.forEach((p,i)=>p.forEach((n,j)=>assert.ok(Math.abs(n-originalPositions[i][j])<1e-4,`${p} != ${originalPositions[i]}`)));
  assert.deepEqual(after.drones,before.drones);assert.deepEqual(after.viewpoints,before.viewpoints);
  checks.push('multi-submesh-UV-connectivity','rendered-world-geometry-round-trip','UAV-paths-unchanged');
- const saved=new Promise((resolve,reject)=>win.webContents.session.once('will-download',(_e,item)=>{item.setSavePath(path.join(testDir,'project.json'));item.once('done',(_e,state)=>state==='completed'?resolve():reject(new Error(state)));}));
+ const saved=new Promise((resolve,reject)=>win.webContents.session.once('will-download',(_e,item)=>{item.setSavePath(path.join(testDir,'project.aeproj'));item.once('done',(_e,state)=>state==='completed'?resolve():reject(new Error(state)));}));
  await run("document.querySelector('.right-topline .primary-button').click()");await saved;
- assert.deepEqual(JSON.parse(fs.readFileSync(path.join(testDir,'project.json'),'utf8')),after);
+ assert.deepEqual(await readPackageProject(path.join(testDir,'project.aeproj')),after);
  await click('选择 '+before.models[0].name);await disabled();
  await click('选择 '+before.drones[0].name);await disabled();
- checks.push('project-JSON-save-regression','builtin-UAV-disabled');
+ checks.push('project-package-save-regression','builtin-UAV-disabled');
  fs.writeFileSync(path.join(testDir,'export.png'),(await win.webContents.capturePage()).toPNG());
  return checks;
 };

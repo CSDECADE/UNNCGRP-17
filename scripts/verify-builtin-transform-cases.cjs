@@ -1,10 +1,11 @@
+const {readPackageProject} = require('./obj-test-documents.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
 // Reuse the 3A native pointer/text harness rather than creating another UI driver.
 module.exports = async function verifyBuiltins({win,run,wait,click,key,snapshot,delay,input,
- dragStart,dragMove,release,setupRoot,control,before,testDir}) {
+ dragStart,dragMove,release,setupRoot,resumeProject,control,before,testDir}) {
  const near=(a,b,eps=1e-4)=>a.forEach((n,i)=>assert.ok(Math.abs(n-b[i])<eps,`${a} != ${b}`));
  const selected=id=>snapshot().then(p=>p.models.find(m=>m.id===id));
  const checks=[];
@@ -76,10 +77,10 @@ module.exports = async function verifyBuiltins({win,run,wait,click,key,snapshot,
  await delay(550);
  const final=await snapshot();assert.equal(final.version,1);assert.deepEqual(final.drones,before.drones);assert.deepEqual(final.viewpoints,before.viewpoints);
  fs.writeFileSync(path.join(testDir,'builtins.png'),(await win.webContents.capturePage()).toPNG());
- const saved=new Promise((resolve,reject)=>win.webContents.session.once('will-download',(_e,item)=>{item.setSavePath(path.join(testDir,'builtins.json'));item.once('done',(_e,state)=>state==='completed'?resolve():reject(new Error(state)));}));
+ const saved=new Promise((resolve,reject)=>win.webContents.session.once('will-download',(_e,item)=>{item.setSavePath(path.join(testDir,'builtins.aeproj'));item.once('done',(_e,state)=>state==='completed'?resolve():reject(new Error(state)));}));
  await run("document.querySelector('.right-topline .primary-button').click()");await saved;
- assert.deepEqual(JSON.parse(fs.readFileSync(path.join(testDir,'builtins.json'),'utf8')),final);
- await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.reload();});
+ assert.deepEqual(await readPackageProject(path.join(testDir,'builtins.aeproj')),final);
+ await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.reload();});await resumeProject();
  await wait("!!document.querySelector('canvas')");await setupRoot();
  await wait(`!!window.__root.getState().scene.getObjectByName('model-${before.models[0].id}')`);
  assert.deepEqual((await snapshot()).models,final.models);

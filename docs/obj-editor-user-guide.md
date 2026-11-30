@@ -1,6 +1,6 @@
 # OBJ Editor — User Guide
 
-This guide describes `feature/obj-editor` through Stage 5E. It uses project **JSON** files and an in-memory Undo/Redo history. The `.aeproj` packages, checkpoints and start screen available on the newer `main` branch have **not** been integrated here.
+This guide describes `feature/obj-editor` with the main branch’s start screen, `.aeproj` project packages and checkpoints.
 
 The application currently displays Chinese labels. English action names below include those labels where needed. Developers can find implementation details in the [technical documentation](obj-editor.md).
 
@@ -15,7 +15,7 @@ npm run dev
 
 Use Node.js 22.13 or newer; the project README recommends Node 24 LTS. `npm run dev` builds and launches the desktop app. For browser preview, run `npm run dev:web` and open the local address printed by Vite.
 
-For a reliable first exercise, use [`tests/fixtures/obj-building.obj`](../tests/fixtures/obj-building.obj). It is a small two-wall fixture. Arbitrary downloaded buildings and the raw KayKit files in the test assets may contain unsupported OBJ directives; prepare them as described below before trying them.
+On the start screen, choose **Open Example** (`打开示例`) or **New Project** (`新建项目`). For a first exercise, use [`tests/fixtures/obj-building.obj`](../tests/fixtures/obj-building.obj). It is a small two-wall fixture. Arbitrary downloaded buildings and the raw KayKit files in the test assets may contain unsupported OBJ directives; prepare them as described below before trying them.
 
 1. Open **Model** (`模型`) on the bottom toolbar.
 2. Choose **Import OBJ…** (`导入 OBJ…`).
@@ -120,8 +120,8 @@ Scene shortcuts apply when focus is outside text fields, dialogs, menus and sele
 | **Esc** inside a number field | Numerical inspector | Cancel pending text |
 | **Cmd+Z** (macOS) / **Ctrl+Z** | Scene history | Undo |
 | **Cmd+Shift+Z** / **Ctrl+Shift+Z** | Scene history | Redo |
-| **Cmd+S** / **Ctrl+S** | Project | Save current project JSON |
-| **Cmd+Shift+S** / **Ctrl+Shift+S** | Desktop app | Save project JSON as another file |
+| **Cmd+S** / **Ctrl+S** | Project | Save current project package |
+| **Cmd+Shift+S** / **Ctrl+Shift+S** | Desktop app | Save project as another package |
 | **Cmd+D** / **Ctrl+D** | Object Mode with an unlocked model | Duplicate model; initially shares its immutable geometry resource |
 | **Delete** / **Backspace** | Object Mode with an unlocked selection | Delete selected object; Edit Mode does not delete mesh elements |
 | Left-drag empty scene space | Perspective / orthographic scene camera | Orbit / pan |
@@ -132,36 +132,36 @@ Blender shortcuts such as G for movement or S for scale are not implemented here
 
 ## 5. Undo, redo and cancellation
 
-The current branch retains up to 60 past project states in memory. A complete drag adds one entry; intermediate pointer positions do not. A no-op or canceled drag adds none. Element selection changes do not add history entries.
+The editor retains up to 60 Undo and 60 Redo steps. A complete drag adds one entry; intermediate pointer positions do not. A no-op or canceled drag adds none. Element selection changes do not add history entries.
 
 Undo/Redo cancels an active transformation and then changes the committed history state. To discard a gesture without moving through history, use Esc. A new committed edit after Undo discards the redo branch.
 
-The Undo/Redo stack is not saved in project JSON or local autosave. Reloading restores the most recently saved project state, not its previous edit timeline. Checkpoints and browsable/persisted history belong to the newer main branch and are not available here.
+Open **History** (`历史`) to browse the labeled timeline or create checkpoints. The saved package and local session restore both retain history and checkpoints. Opening a legacy JSON prepares a fresh timeline.
 
 ## 6. Save a project or export an OBJ
 
 ### Save the complete project
 
-Click **Save** (`保存`) or use Cmd/Ctrl+S. The current feature branch writes a `.p15.json` project containing the scene, imported geometry, object transforms, UAVs, viewpoints and supported background settings.
+Click **Save** (`保存`) or use Cmd/Ctrl+S. The app saves an `.aeproj` package containing the scene, imported geometry, UAVs, viewpoints, history, checkpoints and any configured capture assets.
 
-Desktop mode uses a save dialog and retains the project path for subsequent saves. Browser preview requests a download; confirm that the browser actually completed it. Finish or cancel an active transform before saving. Open the project menu and choose **Open Project…** (`打开项目…`) to restore a saved JSON file.
+Desktop mode uses a save dialog and retains the project path for subsequent saves. Browser preview requests a download; confirm that the browser actually completed it. Finish or cancel an active transform before saving. Open the project menu and choose **Open Project…** (`打开项目…`) to restore an `.aeproj` or open an older project JSON file.
 
-Local autosave stores only the latest committed project on this machine. Storage failure is shown in the UI; the current in-memory project remains, but later edits are not safely in the previous autosave. Save an explicit JSON copy before closing. Version 2 JSON containing OBJ resources cannot be opened by older version-1-only builds.
+The start screen can resume the last successfully autosaved session, with history and checkpoints. If storage fails, the app reports the error and keeps the current project open. Save an explicit package before closing. Older versions of Aero that support only version 1 scenes cannot restore OBJ geometry from version 2 projects.
 
 ### Export the selected mesh
 
 Select an **imported OBJ**, open the **Model** menu and choose **Export Selected OBJ…** (`导出所选 OBJ…`). Finish or cancel active transforms and candidate plans first. Built-in models and UAVs are not exportable through this action. A selected hidden or locked imported OBJ can still export.
 
-The file contains that model's supported geometry and attributes, with its object transform baked once. It does not contain UAV paths, the rest of the project, materials, selection or Undo history. Desktop export uses its own save dialog and does not change the project's JSON save path.
+The file contains that model's supported geometry and attributes, with its object transform baked once. It does not contain UAV paths, the rest of the project, materials, selection or Undo history. Desktop export uses its own save dialog and does not change the project's save path.
 
 Re-importing the export creates another model. Its object transform starts at identity because the placement is already included in its vertices. It should occupy the exported world location, including mesh edits. Export does not reset the original model.
 
 | File/action | Use it for |
 | --- | --- |
-| Project `.p15.json` | Continue editing the complete current scene |
+| `.aeproj` | Continue editing the scene with its history and checkpoints |
 | Exported `.obj` | Exchange one selected imported model's baked geometry |
-| Local autosave | Recover the latest successfully stored project on this machine |
-| `.aeproj` | Newer main-branch workflow; not integrated into this feature branch |
+| Local autosave | Resume the latest successfully stored session on this machine |
+| Legacy project JSON | Open an earlier scene as a new session |
 
 ## 7. Complete building exercise
 
@@ -172,7 +172,7 @@ Re-importing the export creates another model. Its object transform starts at id
 5. Select one visible element and make a small translation. Use Esc once during a drag to practice canceling it.
 6. Shift-select several elements of that same type. Enter local X delta `0.05`, leave Y/Z at `0`, and click Apply Translation.
 7. Undo and redo the operation. Check that the group movement returns and that numerical delta fields clear.
-8. Exit Edit Mode and save the complete project JSON. Keep this as the recoverable scene copy.
+8. Exit Edit Mode and save the complete project package. Keep this as the recoverable scene copy.
 9. With the imported model selected, export it as OBJ.
 10. Hide the original, re-import the exported file and focus the new instance. Compare its placement and shape; overlapping visible originals can otherwise make comparison confusing.
 
@@ -210,8 +210,8 @@ This is preparation guidance, not a tested preset for every Blender release. Do 
 | Export reports capacity failure | Baked coordinate/normal precision can expand re-imported JSON past 5 MB. Use a smaller source/scene or an earlier saved transform; the app does not automatically simplify or truncate it. |
 | Save or autosave fails | Check destination/storage availability and the full-project budget. Keep the app open and save to an available location. The old autosave may not include recent edits. |
 | Re-import overlaps the original | Placement was baked into OBJ. Hide one instance for comparison. |
-| Undo history disappears on restart | This branch saves the current project only; `.aeproj` session/history integration is pending. |
+| The timeline is empty after opening JSON | A legacy JSON contains one scene. Save as `.aeproj` to carry the timeline and checkpoints forward. |
 
-OBJ files are limited to 16,000,000 bytes; complete project JSON to 5,000,000 bytes. A small input file can exceed the project limit after import. Dense meshes can be slow even below those limits. Group selection remains within one object/submesh/type, and Edit Mode supports translation only. Unsupported files and over-budget operations are explicitly rejected; they are not automatically repaired.
+OBJ files are limited to 16,000,000 bytes; each OBJ scene to 5,000,000 bytes before packaging. A small input file can exceed the project limit after import. A package also has its own storage limit. Dense meshes can be slow even below those limits. Group selection remains within one object/submesh/type, and Edit Mode supports translation only. Unsupported files and over-budget operations are explicitly rejected; they are not automatically repaired.
 
 Packaged system dialogs, platform focus behavior, a real architectural business model and target-machine responsiveness still require manual acceptance. See the [current validation and integration boundary](obj-editor.md#validation-and-evidence).

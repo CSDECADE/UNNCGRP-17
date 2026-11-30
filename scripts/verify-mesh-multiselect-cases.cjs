@@ -1,7 +1,8 @@
+const {readPackageProject} = require('./obj-test-documents.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-module.exports = async ({win,run,wait,click,key,snapshot,delay,input,before,selectionOnly,testDir,dragStart,dragMove,release,control,setupRoot}) => {
+module.exports = async ({win,run,wait,click,key,snapshot,delay,input,before,selectionOnly,testDir,dragStart,dragMove,release,control,setupRoot,resumeProject}) => {
  const checks=[];
  const source='v 40 15 20\nv 44 15 20\nv 44 19 20\nv 40 19 20\nv 40 15 20\nvt 0 0\nvt 1 0\nvt 1 1\nvt .5 0\nvn 0 0 1\nvn 0 1 1\no A\nf 1/1/1 2/2/1 3/3/1\nf 1/4/2 3/3/2 4/1/2\nf 5/4/1 4/1/1 3/3/1\no B\nf 1 4 3';
  await run(`(()=>{const i=document.querySelector('input[accept=".obj"]'),d=new DataTransfer();d.items.add(new File([${JSON.stringify(source)}],'multi.obj'));i.files=d.files;i.dispatchEvent(new Event('change',{bubbles:true}));})()`);
@@ -134,7 +135,7 @@ module.exports = async ({win,run,wait,click,key,snapshot,delay,input,before,sele
  assert.deepEqual(numeric.drones,before.drones);assert.deepEqual(numeric.viewpoints,before.viewpoints);
  checks.push('blur-element-mode-preview-cancel','camera-recovery','UAV-unchanged');
  const download=filename=>new Promise((resolve,reject)=>win.webContents.session.once('will-download',(_e,item)=>{item.setSavePath(path.join(testDir,filename));item.once('done',(_e,state)=>state==='completed'?resolve():reject(new Error(state)));}));
- let saved=download('multi-project.json');await run(`document.querySelector('.right-topline .primary-button').click()`);await saved;assert.deepEqual(JSON.parse(fs.readFileSync(path.join(testDir,'multi-project.json'),'utf8')),numeric);
+ let saved=download('multi-project.aeproj');await run(`document.querySelector('.right-topline .primary-button').click()`);await saved;assert.deepEqual(await readPackageProject(path.join(testDir,'multi-project.aeproj')),numeric);
  saved=download('multi-edited.obj');await run(`document.querySelector('[aria-label="添加模型"]').dispatchEvent(new PointerEvent('pointerdown',{button:0,pointerType:'mouse',bubbles:true}))`);await wait(`!!document.querySelector('[role="menuitem"]')`);
  await run(`[...document.querySelectorAll('[role="menuitem"]')].find(e=>e.textContent.includes('导出所选 OBJ')).click()`);await saved;
  const output=fs.readFileSync(path.join(testDir,'multi-edited.obj'),'utf8');
@@ -143,14 +144,16 @@ module.exports = async ({win,run,wait,click,key,snapshot,delay,input,before,sele
  const restored=await snapshot(), imported=restored.models.find(m=>m.name==='multi-reimport.obj'), expected=await world(numeric);assert.deepEqual(imported.position,[0,0,0]);
  restored.objResources.find(r=>r.id===imported.resourceId).vertices.forEach((v,i)=>close(v.position,expected[i]));
  await key('z',true);await delay(550);assert.deepEqual(await snapshot(),numeric);
- await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.reload();});await wait(`!!document.querySelector('[aria-label="选择 multi.obj"]')`);await setupRoot();assert.deepEqual(await snapshot(),numeric);
- checks.push('JSON-save-reload-no-selection-metadata','OBJ-actual-file-roundtrip');
+ await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.reload();});await resumeProject();await wait(`!!document.querySelector('[aria-label="选择 multi.obj"]')`);await setupRoot();assert.deepEqual(await snapshot(),numeric);
+ checks.push('package-save-reload-no-selection-metadata','OBJ-actual-file-roundtrip');
  // Copy-on-write can exceed capacity; the entire group operation must roll back.
- await run(`(()=>{const p=${JSON.stringify(numeric)};p.models=p.models.filter(m=>m.kind==='obj');p.models.push({...p.models[0],id:'capacity-copy',name:'capacity-copy.obj',position:[100,30,0]});for(let n=0;n<50000;n++)p.objResources[0].vertices.push({id:'padding-'+n+'xxxxxxxxxxxxxxxxxxxx',position:[0,0,0]});const i=document.querySelector('input[accept=".json,.p15"]'),d=new DataTransfer();d.items.add(new File([JSON.stringify(p)],'group-capacity.json'));i.files=d.files;i.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ await run(`(()=>{const p=${JSON.stringify(numeric)};p.models=p.models.filter(m=>m.kind==='obj');p.models.push({...p.models[0],id:'capacity-copy',name:'capacity-copy.obj',position:[100,30,0]});for(let n=0;n<50000;n++)p.objResources[0].vertices.push({id:'padding-'+n+'xxxxxxxxxxxxxxxxxxxx',position:[0,0,0]});const i=document.querySelector('input[accept=".aeproj,.json"]'),d=new DataTransfer();d.items.add(new File([JSON.stringify(p)],'group-capacity.json'));i.files=d.files;i.dispatchEvent(new Event('change',{bubbles:true}));})()`);
  await wait(`!!document.querySelector('[aria-label="选择 capacity-copy.obj"]')`);await click('选择 multi.obj');await key('f');await delay(100);await click('切换编辑模式');await wait(`!!window.__root.getState().scene.getObjectByName('edit-vertices')`);await delay(180);
+ await wait(`window.__storedProject().then(p => p?.models.some(m => m.id === 'capacity-copy'))`);
+ const capacityBase = await snapshot();
  await pick(numeric.objResources[0].vertices[0].position);await pick(numeric.objResources[0].vertices[1].position,true);assert.equal(await count(),2);
  await input('平移增量 Z',.2);await run(`[...document.querySelectorAll('.group-translation button')].find(e=>e.textContent.includes('应用平移')).click()`);await wait(`document.body.textContent.includes('变换未应用')`);
- await click('切换编辑模式');await run('document.activeElement?.blur()');await key('z',true);await wait(`!document.querySelector('[aria-label="选择 capacity-copy.obj"]')`);await delay(550);assert.deepEqual(await snapshot(),numeric);
+ await click('切换编辑模式');await run('document.activeElement?.blur()');await key('z',true);await delay(550);assert.deepEqual(await snapshot(),capacityBase);
  checks.push('whole-group-capacity-rollback-no-extra-history');
  return checks;
 };

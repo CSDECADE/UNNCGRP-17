@@ -1,14 +1,14 @@
 # OBJ Editor — Technical Documentation
 
-This is the implementation reference for Stages 1–5E on `feature/obj-editor`. For a guided workflow, see the [user guide](obj-editor-user-guide.md). Historical measurements and investigation details remain in the [audit reports](#validation-and-evidence).
+This is the implementation reference for the OBJ Editor on `feature/obj-editor` after integrating `main` at `ae5e577`. For a guided workflow, see the [user guide](obj-editor-user-guide.md). Historical measurements and investigation details remain in the [audit reports](#validation-and-evidence).
 
-**Integration status: reviewable as a Draft PR, not ready to merge into the current `main`.** This branch implements project JSON and 60-entry in-memory history. The newer main-branch history, checkpoints, `.aeproj` packages, start screen and IndexedDB document lifecycle are **not integrated**. See [integration considerations](#integration-considerations).
+The editor uses the shared project package, labeled history, checkpoints, start screen and IndexedDB session restore. See [integration with the main branch](#integration-with-the-main-branch).
 
 ## Overview
 
 The OBJ Editor adds restricted Wavefront OBJ interchange and topology-preserving mesh translation to Aero P15's existing multi-UAV scene. Imported geometry uses the existing project, model list, selection, scene renderer and transaction/history infrastructure. It does not create an independent editor scene or a second project store.
 
-The supported workflow is import → place the object → select and translate mesh elements → Undo/Redo or cancel → save the complete project → export the selected OBJ → re-import for geometric comparison. Building geometry remains independent of UAV trajectories and viewpoints. Current route analysis does not use edited triangles for collision detection, visibility analysis or path planning.
+The supported workflow is import → place the object → select and translate mesh elements → Undo/Redo or cancel → save the project package → export the selected OBJ → re-import for geometric comparison. Building geometry remains independent of UAV trajectories and viewpoints. Current route analysis does not use edited triangles for collision detection, visibility analysis or path planning.
 
 This is a focused mesh-translation editor. It does not implement topology creation/deletion, extrusion, welding, mesh rotation/scaling in Edit Mode, material authoring, arbitrary OBJ compatibility or a general Blender replacement.
 
@@ -24,8 +24,8 @@ This is a focused mesh-translation editor. It does not implement topology creati
 | Multi-selection | Shift-click toggle within one object, submesh and element type; translate the unique union of logical vertices |
 | Numerical editing | Object transforms; absolute local reference position for a single element; local delta plus Apply for a group |
 | Transactions | One history entry per completed drag or numerical operation; cancellation, invalid-draft rejection and atomic capacity checks |
-| History | 60 project snapshots; exact reference-based Undo/Redo; previews and selection changes do not add entries |
-| Persistence | Version 1/2 project JSON; inline geometry; most-recent-project localStorage autosave; desktop atomic JSON writes and browser download/restore |
+| History | Up to 60 steps of labeled history in each direction; exact reference-based Undo/Redo; previews and selection changes do not add entries |
+| Persistence | Version 1/2 project scenes; .aeproj packages with history and checkpoints; IndexedDB session autosave; legacy JSON import |
 | OBJ export | Selected imported OBJ only; object transform baked once; supported UVs, normals, submesh ordering and triangle connectivity; exact importer preflight |
 | Optimizations | Resource-owned topology cache, immutable sharing, lazy authored-normal copies, unaffected render-buffer reuse and renderer-retainer correction |
 
@@ -50,7 +50,7 @@ All paths below are relative to the repository root.
 | [`src/core/transform.ts`](../src/core/transform.ts), [`editor.tsx`](../src/core/editor.tsx) | Base/draft transactions, restrictions, synchronous event refs, commit validation and history |
 | [`src/Scene.tsx`](../src/Scene.tsx), [`sceneInput.ts`](../src/scene/sceneInput.ts), [`src/App.tsx`](../src/App.tsx) | Existing scene/model integration, input suppression, tools, mode switching and menus |
 | [`src/features/obj-export/`](../src/features/obj-export/) | Project-data exporter, round-trip preflight and browser/desktop save adapter |
-| [`useProjectSnapshot.ts`](../src/features/obj-import/useProjectSnapshot.ts), [`src/features/modules.tsx`](../src/features/modules.tsx) | Current JSON file fallback when the optional project-files module is absent |
+| [`documents.tsx`](../src/core/documents.tsx), [`aeproj/package.ts`](../src/core/aeproj/package.ts), [`localStore.ts`](../src/core/localStore.ts) | Shared project file dialogs and lifecycle, packaging and session autosave |
 | [`desktop/obj-files.cjs`](../desktop/obj-files.cjs), [`files.cjs`](../desktop/files.cjs), [`main.cjs`](../desktop/main.cjs), [`preload.cjs`](../desktop/preload.cjs) | Dedicated OBJ IPC, request/extension validation, shared file-operation guard and atomic file writing |
 
 ```mermaid
@@ -61,7 +61,7 @@ flowchart LR
     Scene --> Input["Picking + gizmo + inspector"]
     Input --> Transaction["Base / transient draft / validated commit"]
     Transaction --> Editor
-    Editor --> JSON["Project JSON + local autosave"]
+    Editor --> JSON[".aeproj package + IndexedDB autosave"]
     Editor --> Export["Selected OBJ export + re-import preflight"]
     Export --> Save["Browser download or desktop OBJ IPC"]
 ```
@@ -121,16 +121,18 @@ flowchart TD
     Finish --> Budget["Validate complete model-edit project + byte budget"]
     Budget --> Commit["Commit one project snapshot; clear redo"]
     Budget --> Reject["Reject atomically; keep committed project"]
-    Commit --> Persist["Autosave / explicit JSON save"]
+    Commit --> Persist["Autosave / explicit package save"]
 ```
 
 Synchronous refs let native events read the latest committed transaction state before React/R3F context propagation completes. Previews always derive from the gesture base, avoiding accumulated numerical drift. Invalid samples retain the last valid preview. Escape, blur and mode changes cancel the active gesture. A stale, canceled or no-op completion adds no history.
 
-The current branch stores `{ past: Project[], present: Project, future: Project[] }`, capped at 60 past snapshots. Undo/Redo moves references and cancels transient editing; it does not clone the entire resource graph. Starting another edit after Undo discards the redo branch.
+History uses the shared `HistoryEntry { project, label, at }` contract and retains up to 60 steps in each direction. Undo/Redo moves references and cancels transient editing. Starting another edit after Undo discards the redo branch.
 
 `validateProject`, `parseProject` and `serializeProject` handle version 1 and version 2. Legacy version 1 remains valid without automatic upgrade; adding OBJ creates version 2. Version 1 cannot carry OBJ resources, and OBJ instances must reference an existing resource. Unknown version 2/resource extensions are rejected. Older version-1-only builds cannot restore these version 2 projects.
 
-Explicit saving writes a complete `.p15.json` snapshot through the current file fallback. Browser preview downloads JSON; desktop uses its JSON IPC. Autosave stores the most recent committed project at `p15.project.v1` after 450 ms, subject to storage availability. Neither JSON files nor autosave include the 60-step Undo/Redo stack. Failed autosave retains the old stored value and reports an error; keep an explicit project file before closing. The optional project-files module, if later installed, takes precedence and requires separate compatibility review.
+The document layer writes `.aeproj` packages via desktop IPC or browser download. Packages contain the current project, labeled history, checkpoints and reconstruction session assets. OBJ geometry is embedded in the corresponding project states, while reconstruction GLBs remain separate, hash-addressed assets. Opening an earlier version 1 or OBJ version 2 JSON file starts a new session; subsequent saves use `.aeproj`.
+
+Autosave writes the full committed session to IndexedDB after 450 ms. The start screen can resume it, including history and checkpoints. Older localStorage snapshots are supported as a migration source. Failed autosave reports an error and leaves the last saved session available. Finish or cancel an active transform before explicitly saving.
 
 Export serializes the selected OBJ's project data, not the render scene: no UAVs, helpers, grid or gizmos enter the output. It preserves logical vertex order and triangle connectivity, writes supported groups/attributes, bakes the object matrix once and transforms normals with the inverse-transpose normal matrix. Re-imported exported vertices are already in world placement and receive an identity object transform. Normals are normalized; OBJ interchange is geometric/attribute compatibility, not preservation of all source text or editor IDs. A fresh import creates new resource/instance identities.
 
@@ -177,7 +179,9 @@ History shares unchanged objects/arrays; normal-changing edits still copy necess
 
 ## Validation and evidence
 
-The latest implementation checkpoint is Stage 5E (`2419530`). Its [verification manifest](audits/obj-editor-5e-verification.json) records TypeScript success, **123/123 automated unit/integration tests**, a successful production build and **17 passing serial Electron invocations** with fresh profiles. Three runs used the unchanged original 50 ms continuous 60-Undo/60-Redo workload; 35 ms, 120 ms, batched and production-bundle cases also passed exact geometry checks. These are recorded implementation results, not a claim that the latest main branch has been integrated or tested.
+Before integrating main, the implementation checkpoint was Stage 5E (`2419530`). Its [verification manifest](audits/obj-editor-5e-verification.json) records TypeScript success, **123/123 automated unit/integration tests**, a successful production build and **17 passing serial Electron invocations** with fresh profiles. Three runs used the unchanged original 50 ms continuous 60-Undo/60-Redo workload; 35 ms, 120 ms, batched and production-bundle cases also passed exact geometry checks. These measurements describe the pre-integration branch. The combined regression suite uses the start screen, package save/restore and IndexedDB.
+
+After integrating `ae5e577`, type checks, the production build, **140 automated tests** and the **17-case serial Electron suite** passed. The package round-trip test covers edited OBJ geometry, labeled history, checkpoints and embedded GLB assets in the same document. The Electron suite exercises restoration from `.aeproj` and IndexedDB, native keyboard input, playback and path analysis.
 
 The 5E defect was an input-driven chain of passive updates: a fresh zero delta array and repeated autosave-saving notification left work queued behind rapid history input. The correction makes group reset idempotent and marks dirty state inside the history transaction. It does not throttle inputs, change history capacity, disable StrictMode or suppress warnings. See [root cause, ablations and before/after evidence](obj-editor-undo-reliability.md).
 
@@ -208,41 +212,25 @@ Before merge, manually check packaged native dialogs/cancellation/overwrite/erro
 | Text | Comments, BOM, LF/CRLF, whitespace and scientific notation accepted; no continuation lines; content line limit 4,096 characters |
 | Unsupported directives | Materials/MTL, textures, lines, points, free-form surfaces, extra vertex components/colors/weights and unknown commands cause errors |
 | Input/output OBJ budget | 16,000,000 UTF-8 bytes; input name at most 160 characters |
-| Project budget | 5,000,000 UTF-8 bytes for the full current project, including geometry and background; a small OBJ can expand past it |
+| Scene budget | 5,000,000 UTF-8 bytes per OBJ scene or legacy JSON file. The full package has a separate 256 MiB limit and separate decompression limits. |
 | Scene dimensions | Up to 500 models; imported/edited resource single-axis size at most 10,000 m |
 | Transform limits | OBJ positions/rotation components bounded to ±10,000; positive scale 0.01–10,000; no mirrored/zero scale |
 | Edit eligibility | Visible, unlocked imported OBJ; no preview, playback, candidate plan or drone camera view; one active object/submesh/type |
 | Edit tools | Translation only; no topology deletion, insertion, extrusion, welding, group rotation/scale or cross-object selection |
 | Export eligibility | Selected imported OBJ only, from committed data; active transform/candidate blocks export; hidden/locked selected OBJ can export |
-| Persistence | Current JSON and latest local autosave only; Undo/Redo stack, active selection and drag are not persisted |
+| Persistence | .aeproj and IndexedDB store history and checkpoints. Active selection and drag remain transient. |
 
 Export preflight can refuse a project that currently fits because baked decimal coordinates/normals increase the re-imported JSON. Capacity rejection is atomic, with no partial group or file write. Extreme scales, distant origins and thin geometry can exceed practical clipping/picking precision even within data limits. Explicit errors do not constitute automatic repair or simplification.
 
-## Integration considerations
+## Integration with the main branch
 
-Rechecked against `origin/main` **`008c5fb`** on 2026-11-21, with feature implementation **`2419530`**. The branches diverge from `1320078`. An isolated merge-tree check reports content conflicts in:
+The merge of `ae5e577` keeps the shared document lifecycle and the existing UAV and capture workflows. OBJ edits use the main branch's labeled history and checkpoints. The shared limit is 60 steps per direction so the original OBJ pressure workload remains valid. The package manifest uses the actual current scene version. One package can contain a legacy scene, OBJ scenes in history or checkpoints, and reconstruction GLB assets.
 
-- `desktop/errors.cjs`
-- `desktop/files.cjs`
-- `desktop/main.cjs`
-- `src/core/editor.tsx`
-- `src/core/transform.ts`
-- `src/features/modules.tsx`
+Reconstruction settings are session resources outside the undo history. The capture panel continues to use aligned reference/proxy GLBs. Imported editable OBJs are project models, and linking one to the capture proxy remains a separate feature. The scene renders either alongside those assets or with the selected point-cloud preview.
 
-No conflicts were resolved during documentation preparation. Dependency manifests/lockfile have no feature changes. Textually automatic merges also need semantic review.
+The 5E autosave change now marks session edits as saving from their originating state updates. The document effect schedules the persistence operation. This keeps rapid history input clear of repeated status updates from passive effects.
 
-| Contract | This feature branch | Current main; integration work still required |
-| --- | --- | --- |
-| History | Project snapshots, 60 past entries | `HistoryEntry { project, label, at }`, shared 50-step limit; agree on capacity and adapt transactions without silently weakening invariants |
-| Checkpoints/timeline | Not implemented here | Main has checkpoints, history jump and session lifecycle; OBJ resources must survive every stored state |
-| Document format | `.p15.json`, version 1/2 scenes | `.aeproj` packages and `useDocuments()`; reconcile fallback ownership and metadata, including currently fixed `projectVersion: 1` |
-| Autosave | Editor-owned latest-project localStorage | Document-owned full-session IndexedDB; port the 5E scheduling invariant rather than copying obsolete persistence code |
-| Startup/restoration | Direct scene and JSON/local snapshot restore | Start screen, recent projects and session restoration; update harness entry/recovery paths |
-| Scene compatibility | Strict OBJ version 2 extension | Validate legacy scenes, OBJ v2, package current/history/checkpoint states and package round trips |
-
-The main-branch handoff is not present in this checkout; read its pinned [history and `.aeproj` handoff](https://github.com/CSDECADE/UNNCGRP-17/blob/008c5fbc6b5272a84cd45f6710619c4a5d510919/docs/handoff-history-aeproj.md) and [package format](https://github.com/CSDECADE/UNNCGRP-17/blob/008c5fbc6b5272a84cd45f6710619c4a5d510919/docs/aeproj.md).
-
-Main's document effect also schedules a saving notification after history changes. This requires combined stress verification; it is not evidence that the combined defect has already reproduced. Preserve native OBJ IPC alongside new package IPC and recent-document behavior. Preserve main's path-array import and the existing UAV behavior. Branch-only passing tests do not establish combined application correctness.
+See the [package format](aeproj.md) and [capture workflow](reconstruction-capture.md).
 
 ## Developer maintenance guide
 
@@ -301,6 +289,6 @@ Check each script's existing options before changing workloads. Run CPU and UI b
 
 ### Investigate a geometry or history failure
 
-Start with the small [building fixture](../tests/fixtures/obj-building.obj). Record build/commit, source-file hash, active instance/submesh/type, selected logical IDs, object matrix and operation. Compare committed project data before/after cancellation, Undo/Redo and JSON restore. Resolve the exact unique vertex union before inspecting runtime corner buffers. Check every submesh referencing shared IDs, corner UV/normal lengths, affected-face normals and copy-on-write resource ownership.
+Start with the small [building fixture](../tests/fixtures/obj-building.obj). Record build/commit, source-file hash, active instance/submesh/type, selected logical IDs, object matrix and operation. Compare committed project data before/after cancellation, Undo/Redo and package restore. Resolve the exact unique vertex union before inspecting runtime corner buffers. Check every submesh referencing shared IDs, corner UV/normal lengths, affected-face normals and copy-on-write resource ownership.
 
 For export, compare baked world positions and triangle order after an identity-transform re-import; do not compare new editor IDs or original OBJ text byte-for-byte. For a history failure, preserve the failing native event rate and exact geometry assertions. Separate context/pivot readiness, state dispatch and GPU observations. Re-run with fresh profiles, retain errors, and use test-only tracing rather than adding production debug hooks or silently dropping keyboard input.

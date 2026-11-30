@@ -1,3 +1,4 @@
+const {enterProject, readPackageProject, uploadPackage, failAutosave, restoreAutosave} = require('./obj-test-documents.cjs');
 const { app, BrowserWindow } = require('electron');
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
@@ -16,11 +17,11 @@ app.whenReady().then(async () => {
  const click = label => run(`(()=>{const e=document.querySelector('[aria-label="${label}"]'); e.dispatchEvent(new PointerEvent('pointerdown',{button:0,bubbles:true,pointerType:'mouse'})); e.dispatchEvent(new PointerEvent('pointerup',{button:0,bubbles:true,pointerType:'mouse'})); e.click();})()`);
  const key = (key, ctrl=false) => run(`document.body.dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},code:${JSON.stringify(key===' '?'Space':key)},ctrlKey:${ctrl},bubbles:true}))`);
  const upload = (selector, text, name) => run(`(()=>{const input=document.querySelector(${JSON.stringify(selector)}); const data=new DataTransfer();data.items.add(new File([${JSON.stringify(text)}],${JSON.stringify(name)},{type:'text/plain'})); input.files=data.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
- const stored = () => run("JSON.parse(localStorage.getItem('p15.project.v1'))");
+ const stored = () => run("window.__storedProject()");
  try {
   await win.loadURL(process.argv[2] || 'http://127.0.0.1:5176/');
   await wait("!!document.querySelector('canvas') && !!document.querySelector('[aria-label=\"添加模型\"]')");
-  await wait("!!localStorage.getItem('p15.project.v1')");
+  await enterProject(run);
   const before=await stored();
   await click('添加模型');
   await wait("[...document.querySelectorAll('[role=menuitem]')].some(x=>x.textContent.includes('导入 OBJ'))");
@@ -28,7 +29,7 @@ app.whenReady().then(async () => {
   const obj='v 40 0 20\nv 60 0 20\nv 60 18 20\nv 40 18 20\no Wall\nf 1 2 3 4\no Side\nv 40 0 8\nv 40 18 8\nf 1 4 6 5\n';
   await upload('input[accept=".obj"]',obj,'ui-building.obj');
   await wait("!!document.querySelector('[aria-label=\"选择 ui-building.obj\"]')");
-  await wait("JSON.parse(localStorage.getItem('p15.project.v1')).version===2");
+  await wait("window.__storedProject().then(p=>p?.version===2)");
   const imported=await stored();
   assert.equal(imported.models.length,before.models.length+1);
   assert.deepEqual(imported.drones,before.drones); assert.deepEqual(imported.viewpoints,before.viewpoints);
@@ -56,12 +57,12 @@ app.whenReady().then(async () => {
   await new Promise(r=>setTimeout(r,250));
   fs.writeFileSync(path.join(testDir,'imported.png'),(await win.webContents.capturePage()).toPNG());
   const downloaded=new Promise((resolve,reject)=>win.webContents.session.once('will-download',(_e,item)=>{
-   item.setSavePath(path.join(testDir,'snapshot.json'));item.once('done',(_event,state)=>state==='completed'?resolve():reject(new Error(state)));
+   item.setSavePath(path.join(testDir,'snapshot.aeproj'));item.once('done',(_event,state)=>state==='completed'?resolve():reject(new Error(state)));
   }));
   await run("document.querySelector('.right-topline .primary-button').click()");
   await downloaded;
-  const snapshot=fs.readFileSync(path.join(testDir,'snapshot.json'),'utf8');
-  assert.equal(JSON.parse(snapshot).objResources[0].meshes.length,2);
+  const snapshot=await readPackageProject(path.join(testDir,'snapshot.aeproj'));
+  assert.equal(snapshot.objResources[0].meshes.length,2);
   await run("document.activeElement?.blur()"); await click('选择 ui-building.obj'); await key('Delete');
   await wait("!document.querySelector('[aria-label=\"选择 ui-building.obj\"]')");
   await key('z',true); await wait("!!document.querySelector('[aria-label=\"选择 ui-building.obj\"]')");
@@ -69,11 +70,11 @@ app.whenReady().then(async () => {
   await wait("!document.querySelector('[aria-label=\"选择 ui-building.obj\"]')");
   await click('项目菜单');
   await run("[...document.querySelectorAll('[role=menuitem]')].find(x=>x.textContent.includes('打开项目')).click()");
-  await upload('input[accept=".json,.p15"]',snapshot,'snapshot.json');
+  await uploadPackage(run,path.join(testDir,'snapshot.aeproj'));
   await wait("!!document.querySelector('[aria-label=\"选择 ui-building.obj\"]')");
-  await wait("JSON.parse(localStorage.getItem('p15.project.v1')).models.some(m=>m.kind==='obj')");
-  await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.reload();}); await wait("!!document.querySelector('[aria-label=\"选择 ui-building.obj\"]')");
-  const restored=await stored(); assert.deepEqual(restored.objResources,JSON.parse(snapshot).objResources);
+  await wait("window.__storedProject().then(p=>p?.models.some(m=>m.kind==='obj'))");
+  await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.reload();}); await enterProject(run,true);await wait("!!document.querySelector('[aria-label=\"选择 ui-building.obj\"]')");
+  const restored=await stored(); assert.deepEqual(restored.objResources,snapshot.objResources);
   await upload('input[accept=".obj"]', 'v 0 0 0\nmtllib bad.mtl', 'bad.obj');
   await wait("document.body.textContent.includes('OBJ 导入失败')");
   assert.equal((await stored()).models.filter(m=>m.kind==='obj').length,1);
@@ -84,21 +85,21 @@ app.whenReady().then(async () => {
   await wait("!!document.querySelector('.route-analysis table')");
   assert.equal(await run("document.querySelectorAll('.route-analysis table:first-of-type tbody tr').length > 0"),true);
   await click('关闭弹窗');
-  await run("window.__originalSetItem=Storage.prototype.setItem;Storage.prototype.setItem=function(){throw new DOMException('quota','QuotaExceededError')};void 0");
+  await run(failAutosave);
   await upload('input[accept=".obj"]',obj,'quota-building.obj');
   await wait("!!document.querySelector('[aria-label=\"选择 quota-building.obj\"]')");
   await wait("document.querySelector('.persistent-notice')?.textContent.includes('本机暂存失败')");
   const quotaDownload=new Promise((resolve,reject)=>win.webContents.session.once('will-download',(_e,item)=>{
-   item.setSavePath(path.join(testDir,'quota-snapshot.json'));item.once('done',(_event,state)=>state==='completed'?resolve():reject(new Error(state)));
+   item.setSavePath(path.join(testDir,'quota-snapshot.aeproj'));item.once('done',(_event,state)=>state==='completed'?resolve():reject(new Error(state)));
   }));
   await run("document.querySelector('.right-topline .primary-button').click()");
   await quotaDownload;
-  const quotaSnapshot=JSON.parse(fs.readFileSync(path.join(testDir,'quota-snapshot.json'),'utf8'));
+  const quotaSnapshot=await readPackageProject(path.join(testDir,'quota-snapshot.aeproj'));
   assert.equal(quotaSnapshot.models.filter(m=>m.kind==='obj').length,2);
   assert.equal(quotaSnapshot.objResources.length,2);
-  await run("Storage.prototype.setItem=window.__originalSetItem;delete window.__originalSetItem");
+  await run(restoreAutosave);
   assert.equal(errors.length,0,JSON.stringify(errors));
-  console.log(JSON.stringify({passed:true,scenePicked,screenshot:path.join(testDir,'imported.png'),snapshot:path.join(testDir,'snapshot.json'),checks:['import-menu','file-input','multi-mesh','selection','visibility','lock-delete','focus','save-download','undo-import','undo-redo','restore-file','reload-autosave','invalid-input','playback','analysis','quota-failure-save-fallback','no-console-errors']}));
+  console.log(JSON.stringify({passed:true,scenePicked,screenshot:path.join(testDir,'imported.png'),snapshot:path.join(testDir,'snapshot.aeproj'),checks:['import-menu','file-input','multi-mesh','selection','visibility','lock-delete','focus','save-download','undo-import','undo-redo','restore-file','reload-autosave','invalid-input','playback','analysis','quota-failure-save-fallback','no-console-errors']}));
   clearTimeout(timeout);app.exit(0);
  } catch(error) { console.error(error); console.error('rendererErrors',errors); clearTimeout(timeout);app.exit(1); }
 });

@@ -1,3 +1,4 @@
+import { startHistory, pushHistory as append, undoHistory as undo, redoHistory as redo } from "../src/core/history.ts";
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -12,13 +13,10 @@ import { exportSelectedObj } from '../src/features/obj-export/obj.ts';
 import { createObjGeometry } from '../src/features/obj-import/geometry.ts';
 
 const args = process.argv.slice(2), value = key => args[args.indexOf(key) + 1];
-const undo = h => h.past.length ? { past: h.past.slice(0, -1), present: h.past.at(-1), future: [h.present, ...h.future] } : h;
-const redo = h => h.future.length ? { past: [...h.past, h.present], present: h.future[0], future: h.future.slice(1) } : h;
-const append = (h, p) => ({ past: [...h.past, h.present].slice(-60), present: p, future: [] });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 async function collect() { for (let i = 0; i < 3; i++) { await tick(); global.gc(); } }
 function census(h) {
-  const projects = new Set([...h.past, h.present, ...h.future]), resources = new Set(), vertices = new Set(), vertexArrays = new Set(), meshes = new Set(), triangles = new Set(), uvs = new Set(), normals = new Set();
+  const projects = new Set([...h.past, h.present, ...h.future].map(entry => entry.project)), resources = new Set(), vertices = new Set(), vertexArrays = new Set(), meshes = new Set(), triangles = new Set(), uvs = new Set(), normals = new Set();
   for (const p of projects) for (const r of p.objResources ?? []) {
     resources.add(r); vertexArrays.add(r.vertices); r.vertices.forEach(v => vertices.add(v));
     for (const m of r.meshes) { meshes.add(m); triangles.add(m.triangles); if (m.uvs) uvs.add(m.uvs); if (m.normals) normals.add(m.normals); }
@@ -35,14 +33,14 @@ function imported(config) {
 }
 async function worker(config) {
   if (!global.gc) throw new Error('Worker requires --expose-gc');
-  let history = { past: [], present: emptyProject(), future: [] };
+  let history = startHistory(emptyProject());
   const points = [], timings = { edit: [], undo: [], redo: [] };
   async function point(name) { await collect(); const memory = process.memoryUsage(); points.push({ name, ...memory, graph: census(history) }); }
-  await point('empty'); history.present = imported(config); await point('imported');
-  let geometry = history.present.objResources.flatMap(r => r.meshes.map(m => createObjGeometry(r, m)));
+  await point('empty'); history = startHistory(imported(config)); await point('imported');
+  let geometry = history.present.project.objResources.flatMap(r => r.meshes.map(m => createObjGeometry(r, m)));
   await point('CPUBufferGeometryAllocated'); geometry.forEach(g => g.dispose()); geometry = null;
   await point('CPUBufferGeometryReleased');
-  const f = { project: history.present, model: history.present.models[0], resource: history.present.objResources[0] };
+  const f = { project: history.present.project, model: history.present.project.models[0], resource: history.present.project.objResources[0] };
   const selected = auditSelection(f, config.kind, config.count ?? 100, meshEdges, withSelectionElements);
   const heldEdges = meshEdges(f.resource, selected.meshId); meshVertexIndices(f.resource, selected.meshId);
   for (const kind of ['vertex', 'edge', 'face']) resolveElement(f.project, auditSelection(f, kind, 100, meshEdges, withSelectionElements));
@@ -51,7 +49,7 @@ async function worker(config) {
   f.project = f.model = f.resource = null;
   await point('topologyWarmed');
   function edit() {
-    const start = performance.now(), session = beginMeshTransformSession(history.present, selected);
+    const start = performance.now(), session = beginMeshTransformSession(history.present.project, selected);
     const delta = [0, 0, 0]; delta[config.axis] = .0001;
     history = commitTransformHistory(history, updateTransformSession(session, { elementDelta: delta }));
     timings.edit.push(performance.now() - start);
@@ -59,9 +57,9 @@ async function worker(config) {
   function change(back) { const start = performance.now(); history = back ? undo(history) : redo(history); timings[back ? 'undo' : 'redo'].push(performance.now() - start); }
   edit();
   const firstNormalDifference = (() => {
-    const before = history.past[0].objResources[0].meshes[0].normals;
+    const before = history.past[0].project.objResources[0].meshes[0].normals;
     if (!before) return null;
-    const m = history.present.models[0], r = history.present.objResources.find(r => r.id === m.resourceId), after = r.meshes[0].normals;
+    const m = history.present.project.models[0], r = history.present.project.objResources.find(r => r.id === m.resourceId), after = r.meshes[0].normals;
     return before.reduce((n, v, i) => n + !Object.is(v, after[i]), 0);
   })();
   for (let i = 1; i < 60; i++) edit(); await point('history60'); assert.equal(history.past.length, 60);
@@ -69,21 +67,21 @@ async function worker(config) {
   for (let cycle = 0; cycle < 3; cycle++) { for (let i = 0; i < 30; i++) change(true); for (let i = 0; i < 30; i++) change(false); }
   await point('undoRedo3Cycles');
   for (let i = 0; i < 20; i++) change(true);
-  const discarded = history.future.map(p => new WeakRef(p.objResources.find(r => r.id === p.models[0].resourceId)));
+  const discarded = history.future.map(({ project }) => new WeakRef(project.objResources.find(r => r.id === project.models[0].resourceId)));
   edit(); await point('newBranchAfterUndo20'); assert.equal(history.future.length, 0);
   const discardedCollected = discarded.filter(ref => !ref.deref()).length; assert.equal(discardedCollected, discarded.length);
   for (let i = 0; i < 75; i++) edit(); await point('capacityEviction75'); assert.equal(history.past.length, 60);
   assert.equal(original.project.deref(), undefined);
   // A shared instance legitimately retains its original resource until removal.
   if (!config.shared) { assert.equal(original.resource.deref(), undefined); assert.equal(original.vertices.deref(), undefined); }
-  const edited = new WeakRef(history.present.objResources.find(r => r.id === history.present.models[0].resourceId));
-  history = append(history, removeObject(history.present, 'model', selected.modelId)); await point('modelDeletedUndoable');
-  if (config.shared) history = append(history, removeObject(history.present, 'model', 'other-instance'));
-  assert.equal(history.present.objResources.length, 0);
+  const edited = new WeakRef(history.present.project.objResources.find(r => r.id === history.present.project.models[0].resourceId));
+  history = append(history, removeObject(history.present.project, 'model', selected.modelId)); await point('modelDeletedUndoable');
+  if (config.shared) history = append(history, removeObject(history.present.project, 'model', 'other-instance'));
+  assert.equal(history.present.project.objResources.length, 0);
   assert.ok(edited.deref(), 'Deletion is undoable: old geometry must remain reachable through history');
   // Project replacement is also undoable in the real editor; do not call it a clear.
   history = append(history, emptyProject()); await point('projectReplacedUndoable');
-  for (let i = 0; i < 61; i++) history = append(history, { ...history.present, name: `empty-${i}` });
+  for (let i = 0; i < 61; i++) history = append(history, { ...history.present.project, name: `empty-${i}` });
   await point('allGeometryHistoryEvicted');
   const retirement = { originalResource: !original.resource.deref(), editedResource: !edited.deref(), normalArray: !original.normals || !original.normals.deref(), heldEdges: heldEdges.length };
   assert.ok(retirement.originalResource && retirement.editedResource && retirement.normalArray);
