@@ -1,0 +1,21 @@
+# COLMAP runtime shipped with the desktop app (see docs/colmap-runtime.md).
+# Built by `npm run build:colmap-runtime` into build/colmap-runtime/ and copied
+# into the installer's resources. Supported: linux-64, win-64.
+#
+# CUDA 12.9 runtime: conda-forge has no CUDA 12.6 build of pycolmap 4.2.x. Through
+# CUDA minor version compatibility the 12.9 runtime still runs on any CUDA 12 driver
+# (Linux >= 525.60.13, Windows >= 528.33). CUDA 13 builds are avoided because CUDA 13
+# drops Volta (V100) and older GPUs.
+#
+# The lgpl variants avoid SuiteSparse's GPL parts so the runtime can be redistributed
+# with the app.
+name: aero-colmap
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - cuda-version=12.9
+  - colmap=4.2.1=cuda_129lgpl*
+  - pycolmap=4.2.1=cuda_129lgpl*
+  - numpy

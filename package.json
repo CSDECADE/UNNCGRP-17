@@ -10,7 +10,8 @@
     "dev": "npm run build && node scripts/desktop.mjs",
     "dev:web": "node node_modules/vite/bin/vite.js --host 127.0.0.1",
     "check": "node node_modules/typescript/bin/tsc --noEmit",
-    "test": "node scripts/test.mjs"
+    "test": "node scripts/test.mjs",
+    "build:colmap-runtime": "node scripts/build-colmap-runtime.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.15",
