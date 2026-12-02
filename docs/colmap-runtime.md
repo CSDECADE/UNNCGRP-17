@@ -14,6 +14,7 @@ conda-forge 环境，版本全部固定：
 | PyCOLMAP / COLMAP（含命令行，供稠密重建） | 4.2.1，CUDA 12.9 的 LGPL 构建 |
 | CUDA 运行库 | 12.9（cudart、curand 等，随包分发） |
 
+- **实测**：在驱动 560.35（对应 CUDA 12.6）的 Tesla V100 上，12.9 运行时可以直接用 GPU 提取 SIFT，`colmap` 命令行也识别 CUDA。
 - **为什么是 12.9 而不是 12.6**：conda-forge 没有 CUDA 12.6 的 PyCOLMAP 4.2.x。CUDA 12 的程序靠「小版本兼容」可以在任何 CUDA 12 驱动上运行，所以 12.9 运行时和 12.6 一样，只要求 Linux ≥ 525.60.13、Windows ≥ 528.33 的驱动。不用 CUDA 13：它不再支持 V100 等 Volta 及更早的显卡。
 - **LGPL 构建**：不含 SuiteSparse 的 GPL 部分，便于和应用一起分发。
 - **不包含的**：显卡驱动（`libcuda.so` / `nvcuda.dll`）。NVIDIA 只允许分发运行库，驱动由用户安装。
@@ -31,6 +32,8 @@ npm run dist:dir    # 只生成未打包的目录，便于检查
 
 - 运行时生成在 `build/colmap-runtime/`，下载的包缓存在 `build/conda-pkgs/`，两者都不进 Git。
 - 脚本会删去头文件、静态库、CMake / pkg-config 文件和 `conda-meta/`（里面有构建机的路径），然后运行自检：导入 PyCOLMAP，确认它带 CUDA。
+- conda-forge 的求解器会检查**构建机**的驱动（`__cuda`），驱动低于 12.9 时拒绝安装。运行时是给用户机器用的，所以脚本默认设置 `CONDA_OVERRIDE_CUDA=12.9`。
+- Linux 上还会按 `ldd` 只保留 Python、PyCOLMAP、NumPy 和 COLMAP 命令行实际链接的共享库，删掉 FFmpeg、OpenVINO、Faiss、Qt 插件、Mesa 驱动等用不到的部分：4.0 GB → 2.7 GB。其中 1.7 GB 是 cuBLAS / cuSPARSE / cuSOLVER，它们由 Ceres 的 CUDA 支持直接链接，删不掉。Windows 上暂时没有做这一步。
 - 运行时根目录的 `aero-runtime.json` 记录平台、PyCOLMAP 和 CUDA 运行库版本，以及全部包的名称、版本、构建号和许可证。
 - 没有构建运行时就打包也可以，只是安装包里没有 COLMAP，「生成点云」需要用户自己配置 Python。
 
@@ -50,4 +53,4 @@ npm run dist:dir    # 只生成未打包的目录，便于检查
 
 - Windows 版运行时只按规则写了路径处理，还没在 Windows 真机上构建和测试。
 - macOS 没有 CUDA，暂不提供运行时。
-- 运行时大约有几百 MB 到 1 GB 以上（Qt 等依赖），目前直接放进安装包。以后如果嫌大，可以改成首次使用时下载。
+- Linux 运行时精简后仍有 2.7 GB，目前直接放进安装包。以后如果嫌大，可以改成首次使用时下载，或者自己编译不带 Ceres CUDA 的 COLMAP（可省掉约 1.7 GB 的 CUDA 数学库）。
