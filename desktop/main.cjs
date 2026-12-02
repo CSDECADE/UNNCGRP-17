@@ -39,6 +39,7 @@ try {
   const profile = path.join(app.getPath("appData"), "Aero P15 Team");
   mkdirSync(profile, { recursive: true });
   app.setPath("userData", profile);
+  captureWorkflow.configure({ packaged: app.isPackaged, resources: process.resourcesPath, userData: profile });
   recent = createRecentStore(profile);
   protocol.registerSchemesAsPrivileged([
     {
