@@ -48,7 +48,7 @@ def load_capture(source, output):
     return images, camera, priors
 
 
-def reconstruct(archive, output):
+def reconstruct(archive, output, device="auto"):
     output.mkdir(parents=True)
     images, camera, priors = load_capture(archive, output)
     database = output / "features.db"
@@ -63,9 +63,9 @@ def reconstruct(archive, output):
     extraction.sift.domain_size_pooling = True
     extraction.sift.peak_threshold = 0.003
     colmap.extract_features(database, images, camera_mode=colmap.CameraMode.SINGLE,
-                            reader_options=reader, extraction_options=extraction, device=colmap.Device.cpu)
+                            reader_options=reader, extraction_options=extraction, device=getattr(colmap.Device, device))
     colmap.match_exhaustive(database, matching_options=colmap.FeatureMatchingOptions(guided_matching=True, num_threads=4),
-                            device=colmap.Device.cpu)
+                            device=getattr(colmap.Device, device))
     options = colmap.IncrementalPipelineOptions()
     options.ba_refine_focal_length = False
     options.ba_refine_principal_point = False
@@ -121,5 +121,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("output", type=Path, help="A new directory for the reconstruction")
+    parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto",
+                        help="SIFT extraction and matching device; auto uses CUDA when PyCOLMAP and the GPU support it")
     args = parser.parse_args()
-    reconstruct(args.archive, args.output)
+    reconstruct(args.archive, args.output, args.device)
