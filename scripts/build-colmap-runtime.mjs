@@ -7,7 +7,7 @@
 //
 //   npm run build:colmap-runtime
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -52,7 +52,12 @@ const exe = solver();
 rmSync(target, { recursive: true, force: true });
 mkdirSync(path.dirname(target), { recursive: true });
 run(exe, ["create", "--yes", "--prefix", target, "--file", spec], {
-  env: { ...process.env, CONDA_SUBDIR: platform, CONDA_PKGS_DIRS: process.env.CONDA_PKGS_DIRS ?? path.join(root, "build/conda-pkgs") },
+  // The solver checks the build machine's driver (__cuda); the runtime runs on users' machines,
+  // so declare the CUDA version the packages are built for instead.
+  env: {
+    ...process.env, CONDA_SUBDIR: platform, CONDA_OVERRIDE_CUDA: process.env.CONDA_OVERRIDE_CUDA ?? "12.9",
+    CONDA_PKGS_DIRS: process.env.CONDA_PKGS_DIRS ?? path.join(root, "build/conda-pkgs"),
+  },
 });
 
 // Package list and licence files (required to redistribute, including NVIDIA's CUDA EULA),
@@ -79,6 +84,58 @@ for (const rel of prune) rmSync(path.join(target, rel), { recursive: true, force
     else if (entry.name.endsWith(".a")) rmSync(file);
   }
 })(path.join(target, windows ? "Library/lib" : "lib"));
+if (!windows) trimLinux();
+
+// Linux: keep only Python, the COLMAP CLI and the shared libraries they link (ldd closure).
+// conda-forge's COLMAP pulls in FFmpeg, OpenVINO, Faiss, Qt plugins, Mesa drivers and so on
+// that sparse / dense reconstruction never loads; this roughly halves the runtime.
+function trimLinux() {
+  const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const file = path.join(dir, e.name);
+    return e.isDirectory() ? files(file) : [file];
+  });
+  const lib = path.join(target, "lib");
+  // The real directory, not the python3.1 -> python3.12 symlink conda-forge also ships.
+  const stdlib = readdirSync(lib, { withFileTypes: true }).find((e) => e.isDirectory() && /^python3\.\d+$/.test(e.name))?.name;
+  if (!stdlib) fail("运行时里找不到 Python 标准库目录。");
+  const py = path.join(lib, stdlib);
+  for (const rel of ["test", "idlelib", "tkinter", "turtledemo", "ensurepip", "lib-dynload/_tkinter"]) {
+    for (const f of readdirSync(path.dirname(path.join(py, rel)))) {
+      if (f === path.basename(rel) || f.startsWith(`${path.basename(rel)}.`)) rmSync(path.join(path.dirname(path.join(py, rel)), f), { recursive: true, force: true });
+    }
+  }
+  for (const f of readdirSync(path.join(py, "site-packages"))) {
+    if (/^(pip|setuptools|wheel|_distutils_hack)([-.]|$)/.test(f)) rmSync(path.join(py, "site-packages", f), { recursive: true, force: true });
+  }
+  for (const f of readdirSync(path.join(target, "bin"))) {
+    if (!/^(python3(\.\d+)?|colmap)$/.test(f)) rmSync(path.join(target, "bin", f), { recursive: true, force: true });
+  }
+  for (const d of ["share", "man", "fonts", "libexec", "sbin", "var", "compiler_compat", "x86_64-conda-linux-gnu"]) {
+    rmSync(path.join(target, d), { recursive: true, force: true });
+  }
+  const seeds = [path.join(target, "bin/colmap"), path.join(target, "bin/python3"),
+    ...files(py).filter((f) => f.endsWith(".so"))];
+  const keep = new Set();
+  const stack = seeds.map((f) => realpathSync(f));
+  while (stack.length) {
+    const file = stack.pop();
+    if (keep.has(file)) continue;
+    keep.add(file);
+    const out = spawnSync("ldd", [file], { encoding: "utf8" }).stdout ?? "";
+    for (const [, dep] of out.matchAll(/=> (\/\S+)/g)) {
+      const real = realpathSync(dep);
+      if (real.startsWith(target + path.sep)) stack.push(real);
+    }
+  }
+  const candidates = [...files(lib).filter((f) => !f.startsWith(py + path.sep)),
+    ...(existsSync(path.join(target, "targets")) ? files(path.join(target, "targets")) : [])];
+  for (const f of candidates) if (!lstatSync(f).isSymbolicLink() && !keep.has(f)) rmSync(f);
+  for (const f of candidates) if (lstatSync(f, { throwIfNoEntry: false })?.isSymbolicLink() && !existsSync(f)) rmSync(f);
+  (function dropEmpty(dir) {
+    for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) dropEmpty(path.join(dir, e.name));
+    if (dir !== target && readdirSync(dir).length === 0) rmSync(dir, { recursive: true });
+  })(target);
+}
 
 const python = path.join(target, windows ? "python.exe" : "bin/python3");
 const probe = spawnSync(python, ["-s", "-E", "-c",
