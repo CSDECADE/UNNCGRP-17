@@ -47,7 +47,17 @@ npm run dist:dir    # 只生成未打包的目录，便于检查
 - 设置了环境变量时以环境变量为准，原有的开发配置不受影响。
 - 使用自带运行时时，以 `python -s -E` 启动，忽略用户的 `PYTHONPATH` 和 site-packages，并把运行时的目录放在 `PATH` 最前面（Windows 上包括 `Library/bin`，CUDA 和 Qt 的 DLL 在那里）。
 - 打包后，`tools/colmap/*.py` 复制到 `resources/colmap/`：Python 读不了 `app.asar` 里的文件。
-- `reconstruct-sparse.py` 新增 `--device auto|cpu|cuda`，默认 `auto`：PyCOLMAP 带 CUDA 且有可用 GPU 时，用 GPU 提取和匹配 SIFT 特征，否则用 CPU。
+- `reconstruct-sparse.py` 新增 `--device auto|cpu|cuda`，默认 `auto`：PyCOLMAP 带 CUDA 且有可用 GPU 时用 GPU，否则用 CPU。目前只有**特征匹配**在 GPU 上跑；特征提取开启了仿射形状估计和 DSP，COLMAP 只有 CPU 实现，会自动退回 CPU。
+
+## 实测（Tesla V100，驱动 560.35）
+
+用打包后的目录（`release/linux-unpacked/resources/`）测试，运行时搬到别的路径后照常能用。合成的 32 张 640×480 照片：
+
+| 方式 | 注册照片 | 稀疏点 | 用时 |
+| --- | --- | --- | --- |
+| 桌面模块 `reconstruct()`（自带运行时，`auto`） | 32 / 32 | 17,452 | 87 s |
+| 脚本 `--device cuda` | 32 / 32 | 20,635 | 70 s |
+| 脚本 `--device cpu` | 32 / 32 | 19,929 | 228 s |
 
 ## 尚未覆盖
 

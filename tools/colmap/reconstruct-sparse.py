@@ -122,6 +122,6 @@ if __name__ == "__main__":
     parser.add_argument("archive", type=Path)
     parser.add_argument("output", type=Path, help="A new directory for the reconstruction")
     parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto",
-                        help="SIFT extraction and matching device; auto uses CUDA when PyCOLMAP and the GPU support it")
+                        help="auto uses CUDA when PyCOLMAP and the GPU support it (matching; covariant SIFT extraction stays on the CPU)")
     args = parser.parse_args()
     reconstruct(args.archive, args.output, args.device)
