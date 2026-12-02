@@ -11,7 +11,9 @@
     "dev:web": "node node_modules/vite/bin/vite.js --host 127.0.0.1",
     "check": "node node_modules/typescript/bin/tsc --noEmit",
     "test": "node scripts/test.mjs",
-    "build:colmap-runtime": "node scripts/build-colmap-runtime.mjs"
+    "build:colmap-runtime": "node scripts/build-colmap-runtime.mjs",
+    "dist": "npm run build && electron-builder",
+    "dist:dir": "npm run build && electron-builder --dir"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.15",
@@ -34,5 +36,53 @@
     "@vitejs/plugin-react": "^5.0.0",
     "typescript": "^5.9.0",
     "vite": "^7.0.0"
+  },
+  "build": {
+    "appId": "edu.unnc.p15.flightstudio",
+    "directories": {
+      "output": "release"
+    },
+    "electronDist": "node_modules/electron/dist",
+    "files": [
+      "desktop/**/*",
+      "package.json",
+      {
+        "from": "dist",
+        "to": "renderer",
+        "filter": [
+          "**/*",
+          "!_local/**"
+        ]
+      },
+      "!node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "build/colmap-runtime",
+        "to": "colmap-runtime"
+      },
+      {
+        "from": "tools/colmap",
+        "to": "colmap",
+        "filter": [
+          "*.py"
+        ]
+      }
+    ],
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Graphics"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
   }
 }
