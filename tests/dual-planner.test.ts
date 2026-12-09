@@ -37,6 +37,21 @@ test("desktop bridge runs the fixed native planner with independent endpoints an
   const result = await workflow.plan({ obj, flights, coverage: 1, demoLimits: false });
   assert.ok(result.text, result.error);
   const raw = JSON.parse(result.text);
+  await t.test("oblique candidates cover both roofs within the original planning limits", () => {
+    assert.equal(raw.coverageParams.cameraPitchLimitDeg, 30);
+    assert.equal(raw.params.maxClimbAngle, 30);
+    assert.equal(raw.params.minTurnRadius, 8);
+    assert.ok(raw.metrics.minClearance_m >= raw.params.clearance);
+    assert.equal(raw.coverage.sampleCount, 595);
+    assert.equal(raw.coverage.unionCoveredSamples, 595);
+    for (const building of raw.coverage.buildings) assert.equal(building.coveredSamples, building.sampleCount);
+    for (const drone of raw.drones) {
+      for (const { axis } of drone.shots) {
+        const pitch = Math.atan2(axis.z, Math.hypot(axis.x, axis.y)) * 180 / Math.PI;
+        assert.ok(Math.abs(pitch) <= raw.coverageParams.cameraPitchLimitDeg + 1e-6);
+      }
+    }
+  });
   const scene = applyNuavCaptureRoute(emptyProject(), raw, plannerWorld, flights);
   const duration = timing(scene).duration;
   assert.ok(Math.abs(duration - raw.metrics.makespan_s) < 0.02);
@@ -65,8 +80,10 @@ test("desktop bridge runs the fixed native planner with independent endpoints an
   const setup = defaultReconstruction();
   setup.proxy = { name: "proxy", sha256: "f".repeat(64), bytes: new Uint8Array() };
   const edited = structuredClone(scene);
-  edited.viewpoints[1].position[0] += 0.5;
-  edited.viewpoints[1].name = "东立面复拍";
+  // Move away from the target so even a shot at the pitch limit remains feasible.
+  const moved = edited.viewpoints[1];
+  moved.position[0] += moved.position[0] < moved.target[0] ? -0.5 : 0.5;
+  moved.name = "东立面复拍";
   const pending = queueFixedShotCheck(scene, edited, setup);
   const request = fixedShotRequest(pending);
   const resultFor = (fixedShots: typeof request.fixedShots) => workflow.plan({ ...request, obj, fixedShots });
@@ -85,8 +102,15 @@ test("desktop bridge runs the fixed native planner with independent endpoints an
     assert.equal(raw.coverage.targetMet, raw.coverage.buildings.every((b: { effectiveCoveredSamples: number; requiredSamples: number }) =>
       b.effectiveCoveredSamples >= b.requiredSamples));
     const wrong = structuredClone(raw);
-    wrong.drones[0].shots[0].axis.x *= -1;
+    const axis = wrong.drones[0].shots[0].axis;
+    wrong.drones[0].shots[0].axis = { x: -axis.x, y: -axis.y, z: -axis.z };
     assert.throws(() => applyFixedShotResult(pending, wrong, request.flights));
+  });
+  await t.test("fixed shots still reject a camera aimed straight down beyond the pitch limit", async () => {
+    const invalid = structuredClone(request.fixedShots);
+    const shot = invalid[0][1];
+    shot.target = [shot.position[0], shot.position[1], shot.position[2] - 10];
+    assert.match((await resultFor(invalid)).error, /1 号机第 2 个拍摄点镜头俯仰超限/);
   });
   await t.test("unreachable fixed shot identifies the aircraft and point", async () => {
     const invalid = structuredClone(request.fixedShots);

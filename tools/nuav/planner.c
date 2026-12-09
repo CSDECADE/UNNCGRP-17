@@ -1624,16 +1624,25 @@ static int build_views(Scene *sc, Params *p, CovWork *w) {
         free(anchors); free(w->v); w->v = NULL; return 0;
     }
     Vec3 up = v3(0, 0, 1);
+    const double pitchLimit = p->coverPitchLimitDeg * M_PI / 180.0;
+    const double roofRise = sin(pitchLimit), roofRun = cos(pitchLimit);
     for (int anchor = 0; anchor < anchorCount && w->nv < COV_MAX_VIEWPOINTS; anchor++) {
         int ai = anchors[anchor];
         Vec3 q = w->s[ai].p, n = w->s[ai].n;
+        /* A near-horizontal roof's normal can exceed the camera pitch limit.
+           Use the two existing direction slots for opposing oblique views,
+           rotating the pair across anchors to sample different sides. */
+        int obliqueRoof = n.z > 0.9 && n.z > roofRise + 1e-9;
         for (int l = 0; l < levels && w->nv < COV_MAX_VIEWPOINTS; l++) {
             double d = levels == 1 ? dmin : dmin * pow(dmax / dmin, (double)l / (levels - 1));
             if (d > p->coverMaxRange * 0.98) d = p->coverMaxRange * 0.98;
             for (int li = 0; li < dirs && w->nv < COV_MAX_VIEWPOINTS; li++) {
                 Vec3 dir = n;
-                if (li == 1) {
-                    if (n.z > 0.9) continue;         
+                if (obliqueRoof) {
+                    double azimuth = (anchor % 8) * M_PI / 8.0 + li * M_PI;
+                    dir = v3(roofRun * cos(azimuth), roofRun * sin(azimuth), roofRise);
+                } else if (li == 1) {
+                    if (n.z > 0.9) continue;
                     dir = v_normalize(v_add(n, v_mul(up, 0.35)));
                 }
                 Vec3 vp = v_add(q, v_mul(dir, d));
