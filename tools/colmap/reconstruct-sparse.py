@@ -1,7 +1,14 @@
-"""Reconstruct a single-camera Aero photo package with PyCOLMAP on the CPU."""
+"""Reconstruct a single-camera Aero photo package with PyCOLMAP.
+
+With --progress the script prints one JSON object per line, prefixed with "@aero ", while it
+runs: the current stage and, during mapping, the cloud reconstructed so far, aligned to the
+position priors once enough photos are registered (see docs/live-reconstruction.md).
+"""
 import argparse
 import json
 import math
+import sys
+import time
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 from contextlib import contextmanager
@@ -48,8 +55,85 @@ def load_capture(source, output):
     return images, camera, priors
 
 
-def reconstruct(archive, output, device="auto"):
+LIVE_POINTS = 20_000
+LIVE_INTERVAL_S = 0.5
+
+
+def aero_points(xyz, rgb):
+    """COLMAP ENU metres -> Aero y-up rows [x, y, z, r, g, b]."""
+    return [[round(float(e), 3), round(float(u), 3), round(float(-n), 3), *map(int, c)] for (e, n, u), c in zip(xyz, rgb)]
+
+
+def align(model, priors):
+    names = [model.images[i].name for i in model.reg_image_ids()]
+    if len(names) < 4:
+        return None, names
+    alignment = colmap.align_reconstruction_to_locations(
+        model, names, np.asarray([priors[name] for name in names], dtype=float), 4,
+        colmap.RANSACOptions(max_error=6.0, min_inlier_ratio=0.5),
+    )
+    if alignment is None or not math.isfinite(alignment.scale) or alignment.scale <= 0:
+        return None, names
+    return alignment, names
+
+
+def live_cloud(model, priors):
+    """The model so far as Aero rows, or None while it cannot be aligned to the priors yet."""
+    alignment, _ = align(model, priors)
+    if alignment is None or model.num_points3D() == 0:
+        return None
+    xyz = np.array([p.xyz for p in model.points3D.values()], dtype=float)
+    if len(xyz) > LIVE_POINTS:
+        xyz = xyz[np.random.default_rng(0).choice(len(xyz), LIVE_POINTS, replace=False)]
+    xyz = xyz @ np.asarray(alignment.matrix())[:, :3].T + np.asarray(alignment.matrix())[:, 3]
+    # Colours are only extracted from the photos at the end; live points use one tint.
+    return aero_points(xyz, [(120, 200, 255)] * len(xyz))
+
+
+def incremental_mapping(database, images, sparse, options, priors, report):
+    """colmap.incremental_mapping, plus a progress report after each registered photo."""
+    options.image_path = str(images)
+    manager = colmap.ReconstructionManager()
+    pipeline = colmap.IncrementalPipeline(options, colmap.Database.open(database), manager)
+    last = [0.0]
+
+    def registered(final=False):
+        if manager.size() == 0:
+            return
+        model = max((manager.get(i) for i in range(manager.size())), key=lambda r: r.num_reg_images())
+        now = time.monotonic()
+        if not final and now - last[0] < LIVE_INTERVAL_S:
+            return
+        last[0] = now
+        report("map", total=len(priors), registered=model.num_reg_images(), points3D=model.num_points3D(),
+               cloud=live_cloud(model, priors))
+
+    for event in (colmap.IncrementalPipelineCallback.INITIAL_IMAGE_PAIR_REG_CALLBACK,
+                  colmap.IncrementalPipelineCallback.NEXT_IMAGE_REG_CALLBACK):
+        pipeline.add_callback(event, registered)
+    pipeline.add_callback(colmap.IncrementalPipelineCallback.LAST_IMAGE_REG_CALLBACK, lambda: registered(True))
+    pipeline.run()
+    models = {}
+    for i in range(manager.size()):
+        model = manager.get(i)
+        model.extract_colors_for_all_images(str(images))
+        model.write(mkdir(sparse / str(i)))
+        models[i] = model
+    return models
+
+
+def mkdir(path):
+    path.mkdir()
+    return path
+
+
+def reconstruct(archive, output, device="auto", progress=False):
+    def report(stage, **fields):
+        if progress:
+            print("@aero " + json.dumps({"stage": stage, **fields}, separators=(",", ":")), flush=True)
+
     output.mkdir(parents=True)
+    report("load")
     images, camera, priors = load_capture(archive, output)
     database = output / "features.db"
     sparse = output / "sparse"
@@ -62,8 +146,10 @@ def reconstruct(archive, output, device="auto"):
     extraction.sift.estimate_affine_shape = True
     extraction.sift.domain_size_pooling = True
     extraction.sift.peak_threshold = 0.003
+    report("extract", total=len(priors))
     colmap.extract_features(database, images, camera_mode=colmap.CameraMode.SINGLE,
                             reader_options=reader, extraction_options=extraction, device=getattr(colmap.Device, device))
+    report("match", total=len(priors))
     colmap.match_exhaustive(database, matching_options=colmap.FeatureMatchingOptions(guided_matching=True, num_threads=4),
                             device=getattr(colmap.Device, device))
     options = colmap.IncrementalPipelineOptions()
@@ -77,28 +163,21 @@ def reconstruct(archive, output, device="auto"):
     options.mapper.abs_pose_refine_focal_length = False
     options.mapper.abs_pose_refine_extra_params = False
     options.triangulation.ignore_two_view_tracks = False
-    models = colmap.incremental_mapping(database, images, sparse, options)
+    report("map", total=len(priors))
+    models = incremental_mapping(database, images, sparse, options, priors, report)
     if not models:
         raise RuntimeError("COLMAP did not reconstruct a model")
     model = max(models.values(), key=lambda r: (r.num_reg_images(), r.num_points3D()))
-    names = [model.images[i].name for i in model.reg_image_ids()]
-    if len(names) < 4 or model.num_points3D() == 0:
+    if model.num_reg_images() < 4 or model.num_points3D() == 0:
         raise RuntimeError("Too few registered images or no sparse points")
-    location = np.asarray([priors[name] for name in names], dtype=float)
     # The inputs are noisy capture.json priors. Synthetic ground truth is never read.
-    alignment = colmap.align_reconstruction_to_locations(
-        model, names, location, 4, colmap.RANSACOptions(max_error=6.0, min_inlier_ratio=0.5),
-    )
-    if alignment is None or not math.isfinite(alignment.scale) or alignment.scale <= 0:
+    alignment, names = align(model, priors)
+    if alignment is None:
         raise RuntimeError("Could not align the reconstruction to the position priors")
     model.transform(alignment)
     registered = {model.images[i].name: model.images[i].projection_center() for i in model.reg_image_ids()}
     errors = [np.linalg.norm(registered[name] - priors[name]) for name in names]
-    points = []
-    for point in model.points3D.values():
-        e, n, u = point.xyz
-        rgb = [int(c) for c in point.color]
-        points.append([round(float(e), 6), round(float(u), 6), round(float(-n), 6), *rgb])
+    points = aero_points((p.xyz for p in model.points3D.values()), (p.color for p in model.points3D.values()))
     aligned = output / "sparse-enu"
     aligned.mkdir()
     model.write(aligned)
@@ -113,8 +192,10 @@ def reconstruct(archive, output, device="auto"):
     }
     result_file = output / "aero-sparse-cloud.json"
     result_file.write_text(json.dumps(result, allow_nan=False, separators=(",", ":")), encoding="utf-8")
-    print(json.dumps({k: v for k, v in result.items() if k != "points"}, indent=2))
-    print(f"{len(points)} sparse points -> {result_file}")
+    report("done", total=len(priors), registered=len(names), points3D=len(points))
+    if not progress:
+        print(json.dumps({k: v for k, v in result.items() if k != "points"}, indent=2))
+        print(f"{len(points)} sparse points -> {result_file}")
 
 
 if __name__ == "__main__":
@@ -123,5 +204,7 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path, help="A new directory for the reconstruction")
     parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto",
                         help="auto uses CUDA when PyCOLMAP and the GPU support it (matching; covariant SIFT extraction stays on the CPU)")
+    parser.add_argument("--progress", action="store_true",
+                        help='print "@aero {json}" progress lines, including the live cloud, for the desktop app')
     args = parser.parse_args()
-    reconstruct(args.archive, args.output, args.device)
+    reconstruct(args.archive, args.output, args.device, args.progress)
