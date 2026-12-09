@@ -245,7 +245,9 @@ handle("p15:capture-capabilities", () => captureWorkflow.capabilities());
 handle("p15:capture-plan", (request) => captureJob(() => captureWorkflow.plan(request)));
 handle("p15:capture-reconstruct", (token) => captureJob(() => {
   const folder = lastCapture?.token === token ? lastCapture.folder : null;
-  return captureWorkflow.reconstruct(folder);
+  return captureWorkflow.reconstruct(folder, (progress) => {
+    if (win && !win.isDestroyed()) win.webContents.send("p15:capture-progress", progress);
+  });
 }));
 const CAPTURE_PATH = /^(capture\.json|images\/[A-Za-z0-9_.-]{1,80}\.(jpg|jpeg|png)|ground_truth\/(poses\.json|reference\.glb|reference_frame\.json|colmap\/(cameras|images|points3D)\.txt))$/;
 handle("p15:capture-begin", async (name) => {

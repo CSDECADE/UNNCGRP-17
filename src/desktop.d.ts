@@ -3,6 +3,15 @@ declare global {
   type DesktopDocument =
     | { kind: "package"; bytes: Uint8Array; fileName: string; token: string }
     | { kind: "json"; text: string; fileName: string; token: string };
+  /** One "@aero" line from tools/colmap/reconstruct-sparse.py --progress. */
+  type CaptureProgress = {
+    stage: "load" | "extract" | "match" | "map" | "done";
+    total?: number;
+    registered?: number;
+    points3D?: number;
+    /** The model so far as [x, y, z, r, g, b] rows in Aero coordinates; null until it can be aligned. */
+    cloud?: number[][] | null;
+  };
   type RecentProject = {
     id: string;
     name: string;
@@ -34,6 +43,8 @@ declare global {
       captureCapabilities(): Promise<{ plan: boolean; sparse: boolean }>;
       capturePlan(request: { obj: string; start: number[]; coverage: number; demoLimits: boolean }): Promise<{ text?: string; error?: string }>;
       captureReconstruct(token: string): Promise<{ text?: string; error?: string }>;
+      /** Progress of the running captureReconstruct; returns a function that unsubscribes. */
+      onCaptureProgress(callback: (progress: CaptureProgress) => void): () => void;
       saveFile(request: {
         kind: "project" | "export";
         name: string;

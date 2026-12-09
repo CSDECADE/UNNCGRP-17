@@ -22,6 +22,11 @@ contextBridge.exposeInMainWorld("p15Desktop", {
   captureCapabilities: () => invoke("p15:capture-capabilities"),
   capturePlan: (request) => invoke("p15:capture-plan", request),
   captureReconstruct: (token) => invoke("p15:capture-reconstruct", token),
+  onCaptureProgress: (callback) => {
+    const listener = (_event, progress) => callback(progress);
+    ipcRenderer.on("p15:capture-progress", listener);
+    return () => ipcRenderer.removeListener("p15:capture-progress", listener);
+  },
   onCommand: (callback) => {
     const listener = (_event, command) => callback(command);
     ipcRenderer.on("p15:command", listener);

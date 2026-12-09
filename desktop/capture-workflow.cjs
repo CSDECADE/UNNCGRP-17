@@ -1,9 +1,10 @@
 const fs = require("node:fs/promises");
 const { existsSync } = require("node:fs");
 const path = require("node:path");
-const { execFile } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const { promisify } = require("node:util");
 const run = promisify(execFile);
+const JOB_TIMEOUT_MS = 10 * 60_000;
 
 function configured(name) {
   const value = process.env[name];
@@ -59,7 +60,7 @@ function capabilities() {
 
 async function runJob(executable, args, env) {
   try {
-    await run(executable, args, { timeout: 10 * 60_000, maxBuffer: 8 * 1024 * 1024, ...(env ? { env } : {}) });
+    await run(executable, args, { timeout: JOB_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, ...(env ? { env } : {}) });
   } catch (error) {
     console.error("Capture job failed:", error.stderr || error.message);
     if (error.killed) return { error: "计算超时。请缩小场景或减少照片后重试。" };
@@ -99,15 +100,61 @@ async function plan({ obj, start, coverage, demoLimits } = {}) {
   });
 }
 
-async function reconstruct(folder) {
+const PROGRESS = "@aero ";
+
+// Like runJob, but reads stdout line by line and passes each "@aero {json}" line to onProgress.
+function runStreamingJob(executable, args, env, onProgress) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(executable, args, { env: env ?? process.env, stdio: ["ignore", "pipe", "pipe"] });
+    } catch (error) {
+      console.error("Capture job failed:", error.message);
+      resolve({ error: "本机计算程序无法启动，请检查安装路径和执行权限。" });
+      return;
+    }
+    let pending = "", stderr = "", timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill(); }, JOB_TIMEOUT_MS);
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      pending += chunk;
+      let end;
+      while ((end = pending.indexOf("\n")) >= 0) {
+        const line = pending.slice(0, end);
+        pending = pending.slice(end + 1);
+        if (!line.startsWith(PROGRESS)) continue;
+        try { onProgress?.(JSON.parse(line.slice(PROGRESS.length))); } catch { /* ignore a malformed line */ }
+      }
+      // A progress line holds at most ~1 MB; drop anything unterminated beyond that.
+      if (pending.length > 4 * 1024 * 1024) pending = "";
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-64 * 1024); });
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      console.error("Capture job failed:", error.message);
+      resolve({ error: "本机计算程序无法启动，请检查安装路径和执行权限。" });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0 && !timedOut) return resolve(undefined);
+      console.error("Capture job failed:", stderr);
+      resolve({ error: timedOut ? "计算超时。请缩小场景或减少照片后重试。" : "计算未生成可用结果，请检查输入与航线设置。" });
+    });
+  });
+}
+
+// onProgress receives { stage, total?, registered?, points3D?, cloud? } while COLMAP runs; cloud is
+// the model so far in Aero coordinates ([x, y, z, r, g, b] rows) or null before it can be aligned.
+async function reconstruct(folder, onProgress) {
   const runtime = colmapPython();
   if (!runtime || !folder) return { error: "请先生成照片包，并配置本机 COLMAP。" };
   return inJob(async (job) => {
     const output = path.join(job, "sparse");
     const script = path.join(defaults.scripts, "reconstruct-sparse.py");
     const error = runtime.bundled
-      ? await runJob(runtime.python, ["-s", "-E", script, folder, output], bundledEnv())
-      : await runJob(runtime.python, [script, folder, output]);
+      ? await runStreamingJob(runtime.python, ["-s", "-E", script, folder, output, "--progress"], bundledEnv(), onProgress)
+      : await runStreamingJob(runtime.python, [script, folder, output, "--progress"], undefined, onProgress);
     return error ?? { text: await fs.readFile(path.join(output, "aero-sparse-cloud.json"), "utf8") };
   });
 }
