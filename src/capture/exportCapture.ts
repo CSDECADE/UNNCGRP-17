@@ -96,7 +96,7 @@ export async function exportCapture(
         upAxis: setup.frame.upAxis,
         offset: setup.frame.offset,
         ...(offsets && { partOffsets: offsets, partOffsetRule: "Keys are node: followed by a top-level GLB node name. Add its translation in app metres after axis conversion." }),
-        ...(transforms && { partTransforms: transforms, partTransformRule: "Keys identify named top-level GLB nodes. Convert the vertex and source pivot to app axes, scale about this pivot, then rotate about it around +Y in degrees. Add the part and frame offsets last." }),
+        ...(transforms && { partTransforms: transforms, partTransformRule: "Keys identify named top-level GLB nodes. Convert vertices and the source pivot to app axes. About that pivot, apply local scale then intrinsic XYZ rotation in degrees (rotationXYZ, or [0, rotation, 0] when absent). Add the part and frame offsets last." }),
         note: "For Z-up models, convert (x, y, z) to (x, z, -y). Apply any part transform, then the part offset and frame offset. App coordinates map to ENU as E = x, N = -z, U = y.",
         attribution: setup.attribution,
       }),

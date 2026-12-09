@@ -199,7 +199,7 @@ function useEditorState() {
     setTransientDraft(session.draft);
     return true;
   }
-  function setBuildingShape(id: string, values: { rotation: number } | { size: Vec3 }) {
+  function setBuildingShape(id: string, values: { rotationXYZ: Vec3 } | { size: Vec3 }) {
     if (!reconstructionRef.current || previewRef.current || candidateRef.current || selectionRef.current?.id !== id) return;
     const pivot = buildingPartPivot.current;
     if (!pivot || pivot.id !== id) return;
@@ -207,7 +207,7 @@ function useEditorState() {
       const session = beginTransformSession(p, { type: "captureBuilding", id }, { target: "position", snap: 0, lockHeight: false },
         reconstructionRef.current!.frame.offset, pivot.center);
       return session ? recordCapturePlanEdit(p, updateTransformSession(session, values).draft) : p;
-    }, false, "rotation" in values ? "旋转采集建筑" : "缩放采集建筑");
+    }, false, "rotationXYZ" in values ? "旋转采集建筑" : "缩放采集建筑");
   }
   function updateTransform(values: Record<string, unknown>) {
     const session = transformSessionRef.current;

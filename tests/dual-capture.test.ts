@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { Box3, Vector3 } from "three";
+import { Box3, Quaternion, Vector3 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { buildingPivotOffset, canSelectBuildingParts, instantiate, placedModelBounds, plannerObj } from "../src/scene/meshLoader.ts";
-import { activePartOffsets, activePartTransforms, buildingPartPrefix, wholeBuilding } from "../src/core/capture/buildingPlacement.ts";
+import { activePartOffsets, activePartTransforms, buildingPartPrefix, partRotation, wholeBuilding } from "../src/core/capture/buildingPlacement.ts";
+import { eulerFromDegrees, rotationDegrees } from "../src/scene/dragMath.ts";
 import { applyNuavCaptureRoute, fixedShotRequest, plannerWorld } from "../src/core/capture/nuav.ts";
 import { capturePlanStatus, queueFixedShotCheck, recordCapturePlanEdit, routeCoverage, routeOverviewMetrics } from "../src/core/capture/planStatus.ts";
 import { applyRoute } from "../src/core/capture/orbit.ts";
@@ -273,6 +274,65 @@ test("the planner, reference and proxy apply scale then yaw about one pivot, ind
       };
       assert.ok(vertex(changed[i]).distanceTo(expected(vertex(line))) < 1e-6);
     }
+  }
+});
+
+test("tilting a previously yaw-only building preserves its center, history and placement in all capture outputs", async () => {
+  const bytes = await readFile(new URL("./fixtures/campus.glb", import.meta.url));
+  const gltf = await new GLTFLoader().parseAsync(Uint8Array.from(bytes).buffer, "");
+  const asset = await meshAsset("campus.glb", bytes);
+  const setup = { ...defaultReconstruction(), proxy: asset, reference: asset, frame: plannerWorld };
+  const key = "node:Building_A", id = buildingPartPrefix(setup) + key;
+  const pivot: Vec3 = [-4, -19, 8], scale: Vec3 = [2, 1, 0.5];
+  const old = { rotation: 90, scale, pivot };
+  const base = validateProject({ ...applyNuavCaptureRoute(emptyProject(), plan, plannerWorld), buildingPartTransforms: { [id]: old },
+    capturePlan: { proxySha256: asset.sha256, ...setup.frame, partTransforms: { [key]: old } } });
+  assert.equal(capturePlanStatus(base, setup), "computed");
+  assert.deepEqual(partRotation(base.buildingPartTransforms![id]), [0, 90, 0]);
+  const session = beginTransformSession(base, { type: "captureBuilding", id },
+    { target: "position", lockHeight: false, snap: 0 }, setup.frame.offset)!;
+  const angles: Vec3 = [30, 90, -15];
+  const draft = updateTransformSession(session, { rotationXYZ: angles });
+  const history = commitTransformHistory(startHistory(base), draft);
+  assert.equal(history.present.label, "旋转采集建筑");
+  assert.equal(commitTransformHistory(history, draft), history);
+  const packed = await packSession({ history, reconstruction: setup, checkpoints: [] }, { generator: { name: "test", version: "1" } });
+  const restored = (await unpackSession(packed)).session.history;
+  assert.deepEqual(undoHistory(restored).present.project, base);
+  const project = redoHistory(undoHistory(restored)).present.project;
+  assert.deepEqual(partRotation(project.buildingPartTransforms![id]), angles);
+  assert.equal(capturePlanStatus(project, setup), "edited");
+  assert.equal(capturePlanStatus({ ...project, capturePlan: base.capturePlan }, setup), "scene-changed");
+  const poses = activePartTransforms(project, setup);
+  for (const style of ["proxy", "reference"] as const) {
+    const model = instantiate(gltf, setup.frame, style, undefined, poses);
+    assert.ok(new Box3().setFromObject(model.parts.get(key)!).getCenter(new Vector3())
+      .distanceTo(buildingPivotOffset(gltf, setup.frame, key)!) < 1e-6);
+  }
+  const enuVertex = (line: string) => {
+    const [x, north, up] = line.slice(2).split(" ").map(Number);
+    return new Vector3(x, up, -north);
+  };
+  const center = buildingPivotOffset(gltf, setup.frame, key)!;
+  const before = plannerObj(gltf, setup.frame).split("\n"), after = plannerObj(gltf, setup.frame, undefined, poses).split("\n");
+  let node = "";
+  before.forEach((line, i) => {
+    if (line.startsWith("o ")) node = line.slice(2);
+    if (!line.startsWith("v ")) return;
+    if (node !== "Building_A") { assert.equal(after[i], line); return; }
+    const expected = enuVertex(line).sub(center).multiply(new Vector3(...scale))
+      .applyAxisAngle(new Vector3(0, 0, 1), -Math.PI / 12)
+      .applyAxisAngle(new Vector3(0, 1, 0), Math.PI / 2)
+      .applyAxisAngle(new Vector3(1, 0, 0), Math.PI / 6).add(center);
+    assert.ok(enuVertex(after[i]).distanceTo(expected) < 1e-6);
+  });
+});
+
+test("local rotation rings retain continuous inspector angles across quadrant boundaries", () => {
+  for (const angles of [[12, 91, -5], [0, 181, 0], [365, 20, -190], [35, 90, -15], [-10, -90, 45]] as Vec3[]) {
+    const q = new Quaternion().setFromEuler(eulerFromDegrees(angles));
+    const previous: Vec3 = [angles[0], angles[1] - 2, angles[2]];
+    assert.ok(new Vector3(...rotationDegrees(q, previous)).distanceTo(new Vector3(...angles)) < 2e-6);
   }
 });
 

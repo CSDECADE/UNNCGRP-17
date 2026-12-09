@@ -1,5 +1,5 @@
 import { useEditor } from "../../core/editor";
-import { buildingOffsetFor, unitScale, wholeBuilding } from "../../core/capture/buildingPlacement";
+import { buildingOffsetFor, partRotation, unitScale, wholeBuilding } from "../../core/capture/buildingPlacement";
 import { reorderPoint, routeFor } from "../../core/project";
 import type { Vec3 } from "../../core/types";
 import { Icon } from "../../ui/Icon";
@@ -54,8 +54,14 @@ export function Inspector() {
         <h3>{part ? s.id.slice(s.id.indexOf("/node:") + 6) + " · 单栋变换" : "采集建筑偏移"}</h3>
         {vector(buildingOffsetFor(e.project, s.id, e.reconstruction.frame.offset), "position")}
         {part && <>
-          <NumberField label="绕 Y 轴旋转" value={pose?.rotation ?? 0} unit="°" disabled={disabled}
-            onChange={rotation => e.setBuildingShape(s.id, { rotation })} />
+          <h3>旋转</h3>
+          <div className="vector-fields">{partRotation(pose).map((angle, i) =>
+            <NumberField key={i} label={"旋转 " + "XYZ"[i]} value={angle} unit="°" disabled={disabled}
+              onChange={n => {
+                const rotationXYZ: Vec3 = [...partRotation(pose)];
+                rotationXYZ[i] = n;
+                e.setBuildingShape(s.id, { rotationXYZ });
+              }} />)}</div>
           <h3>缩放比例</h3>
           <div className="vector-fields">{["X", "Y", "Z"].map((axis, i) =>
             <NumberField key={axis} label={axis + " 比例"} value={scale[i]} min={0.1} unit="×" disabled={disabled}

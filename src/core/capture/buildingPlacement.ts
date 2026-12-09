@@ -1,9 +1,14 @@
 import type { ReconstructionSetup } from "../reconstruction.ts";
-import type { Project, Vec3 } from "../types.ts";
+import type { PartTransform, Project, Vec3 } from "../types.ts";
 
 export const wholeBuilding = "capture-building";
 const zero: Vec3 = [0, 0, 0];
 export const unitScale: Vec3 = [1, 1, 1];
+
+/** Older projects store only the Y angle. */
+export function partRotation(pose?: PartTransform): Vec3 {
+  return pose?.rotationXYZ ?? [0, pose?.rotation ?? 0, 0];
+}
 
 export function buildingPartPrefix(setup: ReconstructionSetup) {
   const hashes = [setup.reference?.sha256, setup.proxy?.sha256].filter(Boolean);

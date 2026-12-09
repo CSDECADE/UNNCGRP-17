@@ -1,6 +1,6 @@
 import type { ReconstructionSetup } from "../reconstruction.ts";
 import type { PartOffsets, PartTransforms, Project, Vec3 } from "../types.ts";
-import { activePartOffsets, activePartTransforms } from "./buildingPlacement.ts";
+import { activePartOffsets, activePartTransforms, partRotation } from "./buildingPlacement.ts";
 
 function sameVector(a: Vec3, b: Vec3) {
   return a === b || a.every((v, i) => v === b[i]);
@@ -17,7 +17,7 @@ export function samePartTransforms(a?: PartTransforms, b?: PartTransforms) {
   const entries = Object.entries(a ?? {});
   return entries.length === Object.keys(b ?? {}).length && entries.every(([key, pose]) => {
     const other = b?.[key];
-    return other && pose.rotation === other.rotation && sameVector(pose.scale, other.scale) && sameVector(pose.pivot, other.pivot);
+    return other && sameVector(partRotation(pose), partRotation(other)) && sameVector(pose.scale, other.scale) && sameVector(pose.pivot, other.pivot);
   });
 }
 

@@ -1,6 +1,6 @@
 import { clearTiming } from "./project.ts";
 import { recordCapturePlanEdit } from "./capture/planStatus.ts";
-import { buildingOffsetFor, unitScale, wholeBuilding, withBuildingOffset } from "./capture/buildingPlacement.ts";
+import { buildingOffsetFor, partRotation, unitScale, wholeBuilding, withBuildingOffset } from "./capture/buildingPlacement.ts";
 import type { Project, Selection, Tool, Vec3 } from "./types.ts";
 import { pushHistory, type History } from "./history.ts";
 
@@ -86,10 +86,13 @@ export function updateTransformSession(session: TransformSession, values: Record
     const initial = base.buildingPartTransforms?.[selection.id];
     const size = readVector(values.size);
     const scale = size ? size.map(n => Math.max(0.1, Math.min(10000, Math.abs(n)))) as Vec3 : initial?.scale ?? unitScale;
-    const rotation = typeof values.rotation === "number" && Number.isFinite(values.rotation)
-      ? Math.max(-10000, Math.min(10000, values.rotation)) : initial?.rotation ?? 0;
-    if (sameVector(scale, initial?.scale ?? unitScale) && sameNumber(rotation, initial?.rotation ?? 0)) return { ...session, draft: base };
-    const transforms = { ...base.buildingPartTransforms, [selection.id]: { pivot, scale, rotation } };
+    const previous = partRotation(initial);
+    const angles = readVector(values.rotationXYZ) ?? [...previous] as Vec3;
+    if (typeof values.rotation === "number" && Number.isFinite(values.rotation)) angles[1] = values.rotation;
+    const rotationXYZ = angles.map(n => Math.max(-10000, Math.min(10000, n))) as Vec3;
+    if (sameVector(scale, initial?.scale ?? unitScale) && sameVector(rotationXYZ, previous)) return { ...session, draft: base };
+    const pose = { pivot, scale, rotation: rotationXYZ[1], ...(rotationXYZ[0] !== 0 || rotationXYZ[2] !== 0 ? { rotationXYZ } : {}) };
+    const transforms = { ...base.buildingPartTransforms, [selection.id]: pose };
     return { ...session, draft: { ...base, buildingPartTransforms: transforms } };
   }
   const initial = selectedItem(base, selection)!;
@@ -168,7 +171,7 @@ export function commitTransformHistory(history: History, session: TransformSessi
   if (session.selection.type === "captureBuilding") {
     const id = session.selection.id;
     const old = session.base.buildingPartTransforms?.[id], next = project.buildingPartTransforms?.[id];
-    label = next === old ? "移动采集建筑" : next?.rotation !== (old?.rotation ?? 0) ? "旋转采集建筑" : "缩放采集建筑";
+    label = next === old ? "移动采集建筑" : sameVector(partRotation(next), partRotation(old)) ? "缩放采集建筑" : "旋转采集建筑";
   }
   return pushHistory(history, recordCapturePlanEdit(session.base, project), label);
 }

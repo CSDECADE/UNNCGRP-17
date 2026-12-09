@@ -5,6 +5,8 @@ import { OBJExporter } from "three/examples/jsm/exporters/OBJExporter.js";
 import { Box3, Group, Matrix4, Vector3, MeshBasicMaterial, MeshStandardMaterial, type Material, type Mesh, type Object3D } from "three";
 import type { BuildingFrame, MeshAsset } from "../core/reconstruction";
 import type { PartOffsets, PartTransform, PartTransforms, Vec3 } from "../core/types";
+import { partRotation } from "../core/capture/buildingPlacement.ts";
+import { eulerFromDegrees } from "./dragMath.ts";
 
 let loader: GLTFLoader | null = null;
 function gltfLoader() {
@@ -63,14 +65,14 @@ export function canSelectBuildingParts(a: GLTF, b: GLTF = a) {
   return keys.size > 0 && keys.size === other.length && other.every(n => keys.has(n.key));
 }
 
-/** Apply local-axis scale, then yaw about the shared source pivot, then the part's translation. */
+/** Apply local scale, then XYZ rotation about the shared pivot, then translation. */
 function partMatrix(axes: Matrix4, offset?: Vec3, transform?: PartTransform) {
   const matrix = new Matrix4();
   if (offset) matrix.makeTranslation(...offset);
   if (transform) {
     const c = new Vector3(...transform.pivot).applyMatrix4(axes);
     matrix.multiply(new Matrix4().makeTranslation(c.x, c.y, c.z))
-      .multiply(new Matrix4().makeRotationY(transform.rotation * Math.PI / 180))
+      .multiply(new Matrix4().makeRotationFromEuler(eulerFromDegrees(partRotation(transform))))
       .multiply(new Matrix4().makeScale(...transform.scale))
       .multiply(new Matrix4().makeTranslation(-c.x, -c.y, -c.z));
   }

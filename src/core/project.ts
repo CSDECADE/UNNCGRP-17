@@ -210,6 +210,7 @@ export function validateProject(input: unknown): Project {
     return Object.fromEntries(Object.entries(record(value)).map(([id, raw]) => {
       const part = record(raw);
       return [id, { pivot: vec(part.pivot, false, Number.MAX_VALUE), rotation: finite(part.rotation, -10000, 10000),
+        ...(part.rotationXYZ !== undefined && { rotationXYZ: vec(part.rotationXYZ) }),
         scale: vec(part.scale, true) }];
     }));
   }

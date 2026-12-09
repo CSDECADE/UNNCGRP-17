@@ -1,7 +1,7 @@
 export type Vec3 = [number, number, number];
 export type PartOffsets = Record<string, Vec3>;
-/** Pivot in original GLB coordinates. Yaw (degrees) and scale use the app's Y-up axes. */
-export type PartTransform = { pivot: Vec3; rotation: number; scale: Vec3 };
+/** Source GLB pivot, local scale and intrinsic XYZ rotation in degrees in the Y-up frame. */
+export type PartTransform = { pivot: Vec3; rotation: number; rotationXYZ?: Vec3; scale: Vec3 };
 export type PartTransforms = Record<string, PartTransform>;
 export type ModelKind = "box" | "cylinder" | "building";
 export type Model = {
