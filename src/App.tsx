@@ -56,6 +56,7 @@ function MenuItem({
 }
 export function App() {
   const e = useEditor();
+  const [viewport, setViewport] = useState<HTMLElement | null>(null);
   useEffect(() => {
     document.title = `${e.project.name} — ${productName}`;
   }, [e.project.name]);
@@ -153,7 +154,7 @@ export function App() {
         k: "scale",
       };
       if (keys[ev.key.toLowerCase()] && !e.candidate) {
-        if ((keys[ev.key.toLowerCase()] === "rotate" && e.selection?.type === "viewpoint") ||
+        if ((keys[ev.key.toLowerCase()] === "rotate" && (e.selection?.type === "viewpoint" || e.selection?.type === "captureBuilding")) ||
             (keys[ev.key.toLowerCase()] === "scale" && e.selection?.type !== "model")) return;
         if (!manualControls && keys[ev.key.toLowerCase()] !== "select") return;
         if (e.view === "drone") e.setView("perspective");
@@ -635,7 +636,7 @@ export function App() {
                 </div>
               </div>
             )}
-            <CapturePanel hidden={tab !== "capture"} onCloud={importCloud} hasCloud={hasCloud} sparsePanel={(primaryImport) => (
+            <CapturePanel viewport={viewport} hidden={tab !== "capture"} onCloud={importCloud} hasCloud={hasCloud} sparsePanel={(primaryImport) => (
               <SparseCloudPanel clouds={clouds} active={activeCloud} hasReference={!!e.reconstruction?.reference} onSelect={setActiveCloud} primaryImport={primaryImport}
                 onImport={importCloud}
                 onRemove={() => {
@@ -655,6 +656,7 @@ export function App() {
             </div>
           </aside>
         <section
+          ref={setViewport}
           className={
             "viewport " +
             (e.tool === "point" || e.tool === "target" ? "crosshair" : "")
@@ -757,7 +759,7 @@ export function App() {
               label="旋转 R"
               active={e.tool === "rotate" && !e.preview}
               onClick={() => chooseTool("rotate")}
-              disabled={locked || e.selection?.type === "viewpoint"}
+              disabled={locked || e.selection?.type === "viewpoint" || e.selection?.type === "captureBuilding"}
             />
             <ToolButton
               icon="scale"

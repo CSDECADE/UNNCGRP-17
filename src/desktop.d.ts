@@ -32,7 +32,8 @@ declare global {
       captureWrite(token: string, path: string, bytes: Uint8Array): Promise<void>;
       captureEnd(token: string, reveal: boolean, completed?: boolean): Promise<void>;
       captureCapabilities(): Promise<{ plan: boolean; sparse: boolean }>;
-      capturePlan(request: { obj: string; start: number[]; coverage: number; demoLimits: boolean }): Promise<{ text?: string; error?: string }>;
+      capturePlan(request: { obj: string; flights: { start: number[]; goal: number[] }[]; coverage: number; demoLimits: boolean;
+        fixedShots?: { position: number[]; target: number[]; fov: number }[][] }): Promise<{ text?: string; error?: string }>;
       captureReconstruct(token: string): Promise<{ text?: string; error?: string }>;
       saveFile(request: {
         kind: "project" | "export";

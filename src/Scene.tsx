@@ -7,6 +7,7 @@ import {
   Fragment,
   type ComponentType,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   Canvas,
@@ -16,7 +17,6 @@ import {
   type ThreeEvent,
 } from "@react-three/fiber";
 import {
-  Edges,
   Line,
   OrbitControls,
   OrthographicCamera,
@@ -25,6 +25,7 @@ import {
   useProgress,
 } from "@react-three/drei";
 import {
+  Box3,
   CanvasTexture,
   MOUSE,
   Group,
@@ -47,6 +48,7 @@ import { fitBackground } from "./scene/backgroundTexture";
 import type { SparseCloud } from "./core/capture/sparseCloud";
 import { SparsePoints } from "./scene/SparsePoints";
 import { BuildingModels } from "./scene/BuildingModels";
+import { SelectionBox, useBuildingHighlight } from "./scene/BuildingSelection";
 
 function Label({
   text,
@@ -106,7 +108,7 @@ function Label({
   );
 }
 
-function Asset({ kind }: { kind: "building" | "drone" }) {
+function Asset({ kind, highlight = false }: { kind: "building" | "drone"; highlight?: boolean }) {
   const { scene } = useGLTF(`/models/${kind}.glb`);
   const instance = useMemo(() => {
     const g = scene.clone(true);
@@ -118,6 +120,7 @@ function Asset({ kind }: { kind: "building" | "drone" }) {
     });
     return g;
   }, [scene]);
+  useBuildingHighlight(instance, highlight);
   return <primitive object={instance} dispose={null} />;
 }
 function Transformable({
@@ -189,7 +192,7 @@ function ModelObject({ model: m }: { model: Model }) {
     >
       {m.kind === "building" ? (
         <group scale={[m.size[0] / 24, m.size[1] / 18, m.size[2] / 14]}>
-          <Asset kind="building" />
+          <Asset kind="building" highlight={selected && !e.preview && !e.candidate && e.view !== "drone"} />
         </group>
       ) : (
         <mesh
@@ -210,13 +213,9 @@ function ModelObject({ model: m }: { model: Model }) {
           <meshStandardMaterial color={m.color} roughness={0.8} />
         </mesh>
       )}
-      {selected && (
+      {selected && !e.preview && !e.candidate && e.view !== "drone" && (
         <>
-          <mesh position={[0, m.size[1] / 2, 0]} raycast={() => null}>
-            <boxGeometry args={m.size.map((n) => n + 0.15) as Vec3} />
-            <meshBasicMaterial transparent opacity={0} depthWrite={false} />
-            <Edges color="#4d9dff" depthTest={false} userData={{ editorOverlay: true }} />
-          </mesh>
+          <SelectionBox center={[0, m.size[1] / 2, 0]} size={m.size} />
           <Label
             text={`${m.name} · ${m.size[1].toFixed(1)} m`}
             position={[0, m.size[1] + 1.5, 0]}
@@ -396,6 +395,12 @@ function PointObject({
           />
           <group position={v.target} userData={{ editorOverlay: true, pickPriority: 2 }}
             onPointerDown={(event) => input.begin(event, { type: "viewpoint", id: v.id }, "target")}
+            onDoubleClick={event => {
+              event.stopPropagation();
+              if (e.tool !== "select" || e.preview || e.candidate || e.view === "drone" || event.delta > 2) return;
+              e.setTransformTarget("target");
+              e.focus();
+            }}
             onClick={(event) => { event.stopPropagation(); if (!input.suppressClick() && event.delta < 2) e.setTransformTarget("target"); }}>
             <PointMarker selected={e.transformTarget === "target"} color="#f0be65" />
             <Label text="镜头目标" position={[0, 1.8, 0]} color="#f0be65" selected={e.transformTarget === "target"} />
@@ -405,7 +410,7 @@ function PointObject({
     </>
   );
 }
-function CameraRig() {
+function CameraRig({ building }: { building: RefObject<Group | null> }) {
   const e = useEditor(),
     { camera, size } = useThree(),
     controls = useRef<OrbitImpl>(null);
@@ -430,6 +435,31 @@ function CameraRig() {
   }, [camera, e.view]);
   useEffect(() => {
     if (!e.focusTick || !controls.current) return;
+    if (e.selection?.type === "captureBuilding") {
+      if (!building.current || e.view === "drone") return;
+      building.current.updateWorldMatrix(true, false);
+      const bounds = new Box3().setFromObject(building.current);
+      if (bounds.isEmpty()) return;
+      const orbit = controls.current;
+      const direction = camera.position.clone().sub(orbit.target).normalize();
+      const radius = Math.max(1, bounds.getSize(new Vector3()).length() / 2) * 1.12;
+      let distance = radius * 2;
+      if ("getEffectiveFOV" in camera) {
+        const halfVertical = camera.getEffectiveFOV() * Math.PI / 360;
+        const halfHorizontal = Math.atan(Math.tan(halfVertical) * camera.aspect);
+        distance = radius / Math.sin(Math.min(halfVertical, halfHorizontal));
+      } else {
+        camera.zoom = Math.min(camera.right - camera.left, camera.top - camera.bottom) / (2 * radius);
+      }
+      distance = Math.max(orbit.minDistance, distance);
+      orbit.maxDistance = Math.max(orbit.maxDistance, distance);
+      camera.far = Math.max(camera.far, distance + radius);
+      bounds.getCenter(orbit.target);
+      camera.position.copy(orbit.target).addScaledVector(direction, distance);
+      camera.updateProjectionMatrix();
+      orbit.update();
+      return;
+    }
     const item =
       e.selection?.type === "model"
         ? e.project.models.find((x) => x.id === e.selection?.id)
@@ -479,6 +509,7 @@ function CameraRig() {
 }
 function World({ buildingMode }: { buildingMode?: "scene" | "reference" | "hidden" }) {
   const e = useEditor(), input = useSceneInput();
+  const building = useRef<Group>(null);
   return (
     <>
       <SceneBackground />
@@ -499,8 +530,8 @@ function World({ buildingMode }: { buildingMode?: "scene" | "reference" | "hidde
           far={1000}
         />
       )}
-      <CameraRig />
-      <BuildingModels mode={buildingMode} />
+      <CameraRig building={building} />
+      <BuildingModels mode={buildingMode} modelRef={building} />
       <ambientLight intensity={1.2} />
       <hemisphereLight args={["#d6e5ff", "#505562", 1.3]} />
       <directionalLight
@@ -551,12 +582,13 @@ function World({ buildingMode }: { buildingMode?: "scene" | "reference" | "hidde
         .filter((d) => d.visible)
         .map((d) => {
           const route = routeFor(e.project, d.id);
+          const track = d.flightPath ?? route;
           return (
             <group key={d.id}>
-              {route.length > 1 && (
+              {track.length > 1 && (
                 <Line
                   userData={{ editorOverlay: true }}
-                  points={route.map((v) => v.position)}
+                  points={track.map((v) => v.position)}
                   color={d.color}
                   lineWidth={1.3}
                   transparent

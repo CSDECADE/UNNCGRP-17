@@ -31,6 +31,19 @@ export type Session = {
   reconstruction?: ReconstructionSetup;
 };
 
+/** Keep the public reconstruction frame current and retain the previous placement for undo after reopening. */
+export function sessionWithBuildingPlacement(session: Session): Session {
+  const { reconstruction, history } = session;
+  const offset = history.present.project.buildingOffset;
+  if (!reconstruction || !offset || offset.every((n, i) => n === reconstruction.frame.offset[i])) return session;
+  const withOffset = <T extends { project: Project }>(snapshot: T): T => snapshot.project.buildingOffset
+    ? snapshot
+    : { ...snapshot, project: { ...snapshot.project, buildingOffset: reconstruction.frame.offset } };
+  return { ...session, reconstruction: { ...reconstruction, frame: { ...reconstruction.frame, offset } },
+    history: { past: history.past.map(withOffset), present: history.present, future: history.future.map(withOffset) },
+    checkpoints: session.checkpoints.map(withOffset) };
+}
+
 export function entry(project: Project, label = DEFAULT_HISTORY_LABEL, at = Date.now()): HistoryEntry {
   return { project, label, at };
 }

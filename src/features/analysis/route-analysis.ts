@@ -43,12 +43,12 @@ function closest(a: Track, b: Track) {
 export function analyzeRoutes(project: Project) {
   const { timed } = timing(project);
   const tracks: Track[] = project.drones.map((drone) => {
-    const points = routeFor(project, drone.id);
+    const points = drone.flightPath ?? routeFor(project, drone.id);
     return { id: drone.id, name: drone.name, positions: points.map((point) => point.position),
-      times: points.map((point, i) => timed ? point.time! : i * 6) };
+      times: points.map((point, i) => (drone.flightPath || timed) ? point.time! : i * 6) };
   });
   const routes = tracks.map(({ id, name, positions, times }) => ({ id, name,
-    count: positions.length,
+    count: routeFor(project, id).length,
     distance: positions.reduce((sum, position, i) => i ? sum + Math.hypot(...subtract(position, positions[i - 1])) : sum, 0),
     duration: times.length > 1 ? times.at(-1)! - times[0] : 0,
   }));

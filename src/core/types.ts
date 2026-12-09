@@ -1,4 +1,5 @@
 export type Vec3 = [number, number, number];
+export type PartOffsets = Record<string, Vec3>;
 export type ModelKind = "box" | "cylinder" | "building";
 export type Model = {
   id: string;
@@ -11,6 +12,7 @@ export type Model = {
   visible: boolean;
   locked: boolean;
 };
+export type FlightPoint = { position: Vec3; target: Vec3; time: number };
 export type Drone = {
   id: string;
   name: string;
@@ -19,6 +21,7 @@ export type Drone = {
   color: string;
   fov: number;
   visible: boolean;
+  flightPath?: FlightPoint[];
 };
 export type Viewpoint = {
   id: string;
@@ -40,6 +43,7 @@ export type SceneBackground = {
     height: number;
   };
 };
+export type RouteCoverage = { overall: number; effective: number; targetMet?: boolean };
 export type Project = {
   version: 1;
   name: string;
@@ -48,9 +52,23 @@ export type Project = {
   viewpoints: Viewpoint[];
   source: Source;
   background?: SceneBackground;
+  /** World offset shared by the capture reference and planning proxy, in metres. */
+  buildingOffset?: Vec3;
+  /** Per-node translations in app axes, keyed by the capture asset identities and GLB node name. */
+  buildingPartOffsets?: PartOffsets;
+  /** Surface coverage reported in a v2 route file, including local full-planner output. */
+  reportedCoverage?: RouteCoverage;
+  /** Local planner inputs, or an edit made since the route was calculated/imported. */
+  capturePlan?: "edited" | {
+    proxySha256: string; upAxis: "y" | "z"; offset: Vec3;
+    partOffsets?: PartOffsets;
+    coverageGoal?: number; demoLimits?: boolean; edited?: boolean;
+    flights?: { start: Vec3; goal: Vec3 }[];
+    fixedCheck?: "pending" | { overall: number; effective: number; targetMet: boolean };
+  };
 };
 export type Selection = {
-  type: "model" | "drone" | "viewpoint";
+  type: "model" | "drone" | "viewpoint" | "captureBuilding";
   id: string;
 } | null;
 export type Tool =

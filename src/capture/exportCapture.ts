@@ -7,6 +7,7 @@ import type { ReconstructionSetup } from "../core/reconstruction";
 import type { Project } from "../core/types";
 import { writeZip, type ZipEntry } from "../core/aeproj/zip";
 import { createCaptureRenderer } from "../scene/captureRenderer";
+import { activePartOffsets } from "../core/capture/buildingPlacement";
 
 export type CaptureProgress = { done: number; total: number; stage: "prepare" | "render" | "finish" };
 type Sink = { write(path: string, bytes: Uint8Array): Promise<void>; finish(): Promise<string>; abort(): Promise<void> };
@@ -68,10 +69,11 @@ export async function exportCapture(
   const sink = await openSink(`${project.name.replace(/[\\/:*?"<>|]/g, "-")}-capture-${stamp}`, onDesktopComplete);
   if (!sink) return null;
   const { width, height, jpegQuality } = setup.capture;
+  const offsets = activePartOffsets(project, setup);
   let renderer: Awaited<ReturnType<typeof createCaptureRenderer>> | null = null;
   try {
     onProgress({ done: 0, total: frames.length, stage: "prepare" });
-    renderer = await createCaptureRenderer(setup.reference, setup.frame, width, height);
+    renderer = await createCaptureRenderer(setup.reference, setup.frame, width, height, offsets);
     for (const frame of frames) {
       if (signal.aborted) throw new DOMException("cancelled", "AbortError");
       const bytes = await renderer.shoot({ position: frame.viewpoint.position, target: frame.viewpoint.target, fov: frame.drone.fov }, jpegQuality);
@@ -92,6 +94,7 @@ export async function exportCapture(
         sha256: setup.reference.sha256,
         upAxis: setup.frame.upAxis,
         offset: setup.frame.offset,
+        ...(offsets && { partOffsets: offsets, partOffsetRule: "Keys are node: followed by a top-level GLB node name. Add its translation in app metres after axis conversion." }),
         note: "model -> app: if upAxis is z, (x, y, z) -> (x, z, -y); then add offset. app -> ENU: E = x, N = -z, U = y.",
         attribution: setup.attribution,
       }),

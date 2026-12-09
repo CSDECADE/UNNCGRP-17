@@ -3,13 +3,13 @@
 import { Color, PerspectiveCamera, Scene, SRGBColorSpace, WebGLRenderer } from "three";
 import type { BuildingFrame, MeshAsset } from "../core/reconstruction";
 import { cameraUpApp } from "../core/capture/format";
-import type { Vec3 } from "../core/types";
+import type { PartOffsets, Vec3 } from "../core/types";
 import { UserInputError } from "../core/feedback";
 import { instantiate, loadGlb } from "./meshLoader";
 
 export type Shot = { position: Vec3; target: Vec3; fov: number };
 
-export async function createCaptureRenderer(reference: MeshAsset, frame: BuildingFrame, width: number, height: number) {
+export async function createCaptureRenderer(reference: MeshAsset, frame: BuildingFrame, width: number, height: number, offsets?: PartOffsets) {
   const gltf = await loadGlb(reference);
   const canvas = document.createElement("canvas");
   let renderer: WebGLRenderer;
@@ -31,7 +31,7 @@ export async function createCaptureRenderer(reference: MeshAsset, frame: Buildin
   const scene = new Scene();
   // Overcast sky; the textures already carry the scene's lighting.
   scene.background = new Color("#c7d3de");
-  scene.add(instantiate(gltf, frame, "reference"));
+  scene.add(instantiate(gltf, frame, "reference", offsets));
   const camera = new PerspectiveCamera(60, width / height, 0.1, 5000);
   return {
     async shoot(shot: Shot, quality: number): Promise<Uint8Array> {

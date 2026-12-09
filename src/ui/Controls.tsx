@@ -58,9 +58,15 @@ export function NumberField({
 }) {
   const [draft, setDraft] = useState(String(Math.round(value * 100) / 100));
   const cancelBlur = useRef(false);
-  useEffect(() => setDraft(String(Math.round(value * 100) / 100)), [value]);
+  const changed = useRef(false);
+  useEffect(() => {
+    changed.current = false;
+    setDraft(String(Math.round(value * 100) / 100));
+  }, [value]);
   function commit() {
-    if (cancelBlur.current) { cancelBlur.current = false; return; }
+    if (cancelBlur.current) { cancelBlur.current = false; changed.current = false; return; }
+    if (!changed.current) return;
+    changed.current = false;
     const next = Number(draft);
     if (draft.trim() === "" || !Number.isFinite(next)) {
       setDraft(String(value));
@@ -81,7 +87,7 @@ export function NumberField({
         min={min}
         max={max}
         disabled={disabled}
-        onChange={(ev) => setDraft(ev.target.value)}
+        onChange={(ev) => { changed.current = true; setDraft(ev.target.value); }}
         onBlur={commit}
         onKeyDown={(ev) => {
           if (ev.key === "Enter") ev.currentTarget.blur();

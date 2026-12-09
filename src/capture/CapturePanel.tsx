@@ -1,17 +1,21 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useEditor } from "../core/editor";
 import { fileErrorMessage } from "../core/feedback";
-import { centredOffset, meshAsset, modelToApp, type ReconstructionSetup } from "../core/reconstruction";
-import { applyRoute, DEFAULT_ORBIT, orbitShots, type Bounds, type OrbitOptions } from "../core/capture/orbit";
-import { OBJExporter } from "three/examples/jsm/exporters/OBJExporter.js";
-import { applyNuavCaptureRoute, buildNuavOverlapRoute } from "../core/capture/nuav";
-import { captureFrames } from "../core/capture/format";
+import { centredOffset, meshAsset, type ReconstructionSetup } from "../core/reconstruction";
+import { activePartOffsets } from "../core/capture/buildingPlacement";
+import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { applyRoute, DEFAULT_ORBIT, orbitShots, type OrbitOptions } from "../core/capture/orbit";
+import { applyNuavCaptureRoute, plannerWorld, type PlannerFlight } from "../core/capture/nuav";
+import { appToEnu, captureFrames } from "../core/capture/format";
 import { parseSparseCloud, type SparseCloud } from "../core/capture/sparseCloud";
-import type { Vec3 } from "../core/types";
-import { loadGlb, modelBounds } from "../scene/meshLoader";
+import type { PartOffsets, Project, Vec3 } from "../core/types";
+import { loadGlb, modelBounds, placedModelBounds, plannerObj } from "../scene/meshLoader";
 import { NumberField } from "../ui/Controls";
 import { Icon } from "../ui/Icon";
 import { exportCapture, type CaptureProgress } from "./exportCapture";
+import { useFixedShotReplan } from "./useFixedShotReplan";
+import { createPortal } from "react-dom";
+import { SceneCoverage, coveragePercent } from "./SceneCoverage";
 
 const headings = {
   model: "建筑模型",
@@ -21,43 +25,42 @@ const headings = {
 };
 type CaptureStep = keyof typeof headings;
 
+function captureSignature(project: Project, setup?: ReconstructionSetup) {
+  return JSON.stringify([project.viewpoints, project.drones.map(d => [d.id, d.fov]),
+    setup?.reference?.sha256, setup?.proxy?.sha256, setup?.frame, activePartOffsets(project, setup), setup?.capture, setup?.attribution]);
+}
+
 const DEMO_ATTRIBUTION = "Drone Building Scans — Matthew Guertin, 2026. CC BY 4.0. https://github.com/Matt1Up/drone-building-scans-dataset";
 const mb = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 
 /** Bounds of the proxy (or the reference) in app coordinates. */
-function useBuildingBounds(r: ReconstructionSetup | undefined) {
-  const [bounds, setBounds] = useState<Bounds | null>(null);
+function useBuildingBounds(r: ReconstructionSetup | undefined, offsets?: PartOffsets) {
+  const [local, setLocal] = useState<{ hash: string; gltf: GLTF } | null>(null);
   const asset = r?.proxy ?? r?.reference;
   useEffect(() => {
-    if (!asset || !r) return setBounds(null);
+    if (!asset) return;
     let live = true;
     loadGlb(asset)
-      .then((gltf) => {
-        const { min, max } = modelBounds(gltf);
-        const corners = [0, 1, 2, 3, 4, 5, 6, 7].map((i) =>
-          modelToApp([i & 1 ? max[0] : min[0], i & 2 ? max[1] : min[1], i & 4 ? max[2] : min[2]], r.frame),
-        );
-        const lo = [0, 1, 2].map((k) => Math.min(...corners.map((c) => c[k]))) as Vec3;
-        const hi = [0, 1, 2].map((k) => Math.max(...corners.map((c) => c[k]))) as Vec3;
-        if (live) setBounds({ min: lo, max: hi });
-      })
-      .catch(() => live && setBounds(null));
-    return () => {
-      live = false;
-    };
-  }, [asset?.sha256, r?.frame.upAxis, r?.frame.offset]);
-  return bounds;
+      .then(gltf => { if (live) setLocal({ hash: asset.sha256, gltf }); })
+      .catch(() => { if (live) setLocal(null); });
+    return () => { live = false; };
+  }, [asset?.sha256]);
+  return useMemo(() => {
+    if (!r || !local || local.hash !== asset?.sha256) return null;
+    return placedModelBounds(local.gltf, r.frame, offsets);
+  }, [local, asset?.sha256, r?.frame, offsets]);
 }
 
-export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud }: {
+export function CapturePanel({ hidden, viewport, hasCloud, sparsePanel, onCloud }: {
   hidden: boolean;
+  viewport: HTMLElement | null;
   hasCloud: boolean;
   sparsePanel: (primaryImport: boolean) => ReactNode;
   onCloud: (cloud: SparseCloud) => void;
 }) {
   const e = useEditor();
   const r = e.reconstruction;
-  const locked = !!e.candidate;
+  const locked = !!e.candidate || e.preview;
   const [error, setError] = useState("");
   const [selectedStep, setSelectedStep] = useState<CaptureStep | null>(null);
   const pendingFocus = useRef<CaptureStep | null>(null);
@@ -71,7 +74,9 @@ export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud }: {
   const [orbit, setOrbit] = useState<OrbitOptions>(DEFAULT_ORBIT);
   const [progress, setProgress] = useState<CaptureProgress | null>(null);
   const abort = useRef<AbortController | null>(null);
-  const bounds = useBuildingBounds(r);
+  const partOffsets = useMemo(() => activePartOffsets(e.committedProject, r),
+    [e.committedProject.buildingPartOffsets, r?.proxy?.sha256, r?.reference?.sha256]);
+  const bounds = useBuildingBounds(r, partOffsets);
   const refInput = useRef<HTMLInputElement>(null), proxyInput = useRef<HTMLInputElement>(null);
   const routeInput = useRef<HTMLInputElement>(null);
   const update = (fn: (r: ReconstructionSetup) => ReconstructionSetup) => e.setReconstruction(fn);
@@ -79,47 +84,56 @@ export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud }: {
   const desktop = window.p15Desktop;
   const [capabilities, setCapabilities] = useState({ plan: false, sparse: false });
   const [job, setJob] = useState<"plan" | "capture" | "sparse" | null>(null);
-  const [start, setStart] = useState<Vec3 | null>(null);
+  const fixed = useFixedShotReplan(e, capabilities.plan, job !== null);
+  const [requestedCount, setRequestedCount] = useState(2);
+  const [endpoints, setEndpoints] = useState<Record<string, Partial<PlannerFlight>>>({});
+  const [fileWorld, setFileWorld] = useState(false);
   const [coverage, setCoverage] = useState(100);
   const [demoLimits, setDemoLimits] = useState(false);
-  const [overlap, setOverlap] = useState(true);
   const [ready, setReady] = useState<{ token?: string; signature: string; count: number } | null>(null);
   const [registered, setRegistered] = useState<{ token: string; images: number; total: number } | null>(null);
-  const currentSetup = (setup: ReconstructionSetup | undefined) =>
-    setup && [setup.reference?.sha256, setup.proxy?.sha256, setup.frame, setup.capture, setup.attribution];
   const signature = () => {
     const session = e.exportSession();
-    const { viewpoints, drones } = session.history.present.project;
-    return JSON.stringify([viewpoints, drones, currentSetup(session.reconstruction)]);
+    return captureSignature(session.history.present.project, session.reconstruction);
   };
-  const currentCapture = ready?.signature === signature() ? ready : null;
-  const position: Vec3 = start ?? e.project.drones[0]?.position ??
-    (bounds ? [Math.floor(bounds.min[0] - 8), Math.ceil(bounds.max[1] + 8), Math.ceil(bounds.max[2] + 8)] : [0, 15, 0]);
+  const savedSignature = useMemo(() => ready && captureSignature(e.committedProject, r), [ready, e.committedProject, r]);
+  const currentCapture = ready?.signature === savedSignature ? ready : null;
+  const aircraftCount = Math.max(Math.min(e.project.drones.length, 2), requestedCount);
+  const flights = Array.from({ length: aircraftCount }, (_, i) => {
+    const drone = e.project.drones[i];
+    const key = drone?.id ?? `new-${i}`;
+    const suggested: Vec3 = bounds
+      ? [Math.floor(bounds.min[0] - 10), Math.ceil(bounds.min[1] + 12 + 4*i),
+          Math.round(i === 0 ? bounds.max[2] : bounds.min[2])]
+      : [-24, 12 + i * 4, i === 0 ? 18 : -18];
+    const start = endpoints[key]?.start ?? drone?.position ?? suggested;
+    const goal = endpoints[key]?.goal ?? drone?.flightPath?.at(-1)?.position ?? start;
+    return { key, name: drone?.name ?? `无人机 ${i + 1}`, start, goal };
+  });
 
   useEffect(() => {
     void window.p15Desktop?.captureCapabilities?.().then(setCapabilities).catch(console.error);
   }, []);
 
   async function computeRoute() {
-    if (!desktop || !r?.proxy || job) return;
+    if (!desktop || !r?.proxy || job || e.project.drones.length > 2) return;
     setError("");
     setJob("plan");
     const snapshot = signature();
     const original = e.committedProject;
     try {
       const mesh = await loadGlb(r.proxy);
-      const obj = new OBJExporter().parse(mesh.scene);
-      const [x, y, z] = position.map((value, i) => value - r.frame.offset[i]);
-      const result = await desktop.capturePlan({ obj, start: [x, -z, y], coverage: coverage / 100, demoLimits });
+      const obj = plannerObj(mesh, r.frame, partOffsets);
+      const requested = flights.map(({ start, goal }) => ({ start: appToEnu(start), goal: appToEnu(goal) }));
+      const result = await desktop.capturePlan({ obj, flights: requested, coverage: coverage / 100, demoLimits });
       if (result.error || !result.text) throw new Error(result.error ?? "规划器没有返回航线。");
       if (signature() !== snapshot || e.readProject() !== original) throw new Error("场景已更改，请重新计算航线。");
-      const data = JSON.parse(result.text);
-      const shots = data.drones?.[0]?.shots?.length;
-      const next = overlap && shots > 1
-        ? buildNuavOverlapRoute(original, data, r.frame, { fromShot: 1, toShot: shots, maxSpacingM: 5, maxHeadingDeg: 12 }).project
-        : applyNuavCaptureRoute(original, data, r.frame);
-      e.commit(next, false, "计算采集航线");
+      const next = applyNuavCaptureRoute(original, JSON.parse(result.text), plannerWorld, requested);
+      e.commit({ ...next, capturePlan: { proxySha256: r.proxy.sha256, upAxis: r.frame.upAxis, offset: r.frame.offset,
+        ...(partOffsets && { partOffsets }), coverageGoal: coverage / 100, demoLimits, flights: flights.map(({ start, goal }) => ({ start, goal })) } },
+        false, "计算采集航线");
       e.setMessage(`航线已生成 · ${next.viewpoints.length} 个拍摄点`);
+      setEndpoints({});
       goTo("photos");
     } catch (err) {
       setError(err instanceof Error ? err.message : "无法计算航线。");
@@ -177,8 +191,8 @@ export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud }: {
   async function centre() {
     const asset = r?.proxy ?? r?.reference;
     if (!asset || !r) return;
-    const { min, max } = modelBounds(await loadGlb(asset));
-    update((c) => ({ ...c, frame: { ...c.frame, offset: centredOffset(min, max, c.frame.upAxis) } }));
+    const { min, max } = placedModelBounds(await loadGlb(asset), { upAxis: r.frame.upAxis, offset: [0, 0, 0] }, partOffsets);
+    e.setBuildingOffset(centredOffset(min, max, "y"));
   }
   function generateRoute() {
     if (!bounds) return;
@@ -193,11 +207,13 @@ export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud }: {
     const original = e.committedProject;
     try {
       if (file.size > 5_000_000) throw new Error("规划结果超过 5 MB。");
+      const snapshot = signature();
       const data: unknown = JSON.parse(await file.text());
+      if (signature() !== snapshot || e.readProject() !== original) throw new Error("场景已改变，请重新选择规划文件。");
       e.commit((current) => {
         if (current !== original) throw new Error("项目已改变，请重新选择规划文件。");
-        return applyNuavCaptureRoute(current, data, r.frame);
-      }, false, "导入单机规划的拍摄点");
+        return applyNuavCaptureRoute(current, data, fileWorld || r.frame.upAxis === "y" ? plannerWorld : r.frame);
+      }, false, "导入采集航线");
       goTo("photos");
     } catch (err) {
       setError(err instanceof SyntaxError ? "无法读取规划 JSON。" : err instanceof Error ? err.message : "无法导入规划结果。");
@@ -233,16 +249,19 @@ export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud }: {
 
   const frames = captureFrames(e.committedProject).frames.length;
   const cap = r?.capture;
-  const running = job !== null;
+  const running = job !== null || fixed.checking;
   const blocked = locked || running || busy !== null;
   const step = selectedStep ?? (hasCloud ? "result" : r?.reference ? frames ? "photos" : "route" : "model");
   const previousStep: CaptureStep = !r?.reference || step === "route" ? "model" :
     step === "photos" || !frames ? "route" : "photos";
   const scrollRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const canPlan = capabilities.plan && !!r?.proxy && r.frame.upAxis === "z" && e.project.drones.length <= 1;
+  const canPlan = capabilities.plan && !!r?.proxy && e.project.drones.length <= 2;
+  const tooManyDrones = capabilities.plan && e.project.drones.length > 2;
   const rebuilt = !!registered && registered.token === currentCapture?.token;
   const readyToRebuild = capabilities.sparse && !!currentCapture?.token;
+  const plan = e.committedProject.capturePlan;
+  const checked = typeof plan === "object" && typeof plan.fixedCheck === "object" ? plan.fixedCheck : null;
 
   useEffect(() => {
     if (hidden || pendingFocus.current !== step) return;
@@ -273,6 +292,7 @@ export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud }: {
 
   return (
     <div ref={scrollRef} className="capture-scroll" hidden={hidden}>
+      {viewport && createPortal(<SceneCoverage planning={job === "plan"} checking={fixed.checking} error={fixed.error} />, viewport)}
       <input ref={refInput} type="file" accept=".glb" hidden onChange={(ev) => { void loadModel("reference", ev.target.files?.[0]); ev.target.value = ""; }} />
       <input ref={proxyInput} type="file" accept=".glb" hidden onChange={(ev) => { void loadModel("proxy", ev.target.files?.[0]); ev.target.value = ""; }} />
       <div className="capture-body">
@@ -282,6 +302,16 @@ export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud }: {
           {headings[previousStep]}
         </button>}
         <h3 ref={headingRef} tabIndex={-1}>{headings[step]}</h3>
+        {(step === "route" || step === "photos") && e.capturePlanStatus !== "none" &&
+          <p role="status" className={`capture-plan-status ${e.capturePlanStatus}`}>
+            {fixed.checking ? "正在按当前拍摄点重新计算航线…" :
+              fixed.error ? <>固定拍摄点重算失败：{fixed.error} <button className="link-button" onClick={fixed.retry}>重试</button></> :
+              e.capturePlanStatus === "computed" && checked ? `固定拍摄点航线已重算。整体覆盖率 ${coveragePercent(checked.overall)}，有效覆盖率 ${coveragePercent(checked.effective)}。${checked.targetMet ? "" : "未达到分栋覆盖目标。"}` :
+              e.capturePlanStatus === "computed" ? "当前航线由规划器计算生成。" :
+              e.capturePlanStatus === "edited" ? "航线已手动修改，尚未重新校验。" :
+              e.capturePlanStatus === "scene-changed" ? "规划白模或放置方式已更改，航线尚未重新校验。" :
+              "已载入航线，未记录当前场景的规划校验结果。"}
+          </p>}
         {error && <p className="file-error" role="alert">{error}</p>}
 
         <section hidden={step !== "model"}>
@@ -306,11 +336,11 @@ export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud }: {
                 <div className="capture-fields">
                   {(["X", "Y", "Z"] as const).map((axis, i) => (
                     <NumberField key={axis} label={`偏移 ${axis}`} unit="m" value={r.frame.offset[i]} disabled={running}
-                      onChange={(n) => update((c) => {
-                        const offset = [...c.frame.offset] as Vec3;
+                      min={-10000} max={10000} onChange={(n) => {
+                        const offset = [...r.frame.offset] as Vec3;
                         offset[i] = n;
-                        return { ...c, frame: { ...c.frame, offset } };
-                      })} />
+                        e.setBuildingOffset(offset);
+                      }} />
                   ))}
                   <button className="secondary-button" disabled={running} onClick={() => void centre()}>居中落地</button>
                 </div>
@@ -340,34 +370,51 @@ export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud }: {
         </section>
 
         <section hidden={step !== "route"}>
-          <p className="capture-caption">{frames ? `已就绪 · ${frames} 个拍摄点` : bounds ?
-            "自动生成绕建筑飞行的路线和拍摄点。" : "导入建筑后即可生成航线。"}</p>
-          <button className="primary-button" disabled={blocked}
+          <p className="capture-caption">{frames ? `共 ${frames} 个拍摄点` : tooManyDrones ?
+            "本机规划支持最多两架无人机。" : bounds && capabilities.plan ?
+            "在航线设置中加载白模，分别设置每架无人机的起终点。" : bounds ?
+            "可生成环绕航线，或在航线设置中导入规划 JSON。" : "导入建筑后即可生成航线。"}</p>
+          <button className="primary-button" disabled={blocked || (!frames && tooManyDrones)}
             onClick={() => {
               if (frames) goTo("photos");
               else if (canPlan) void computeRoute();
+              else if (bounds && capabilities.plan) proxyInput.current?.click();
               else if (bounds) generateRoute();
               else goTo("model");
             }}>
-            {job === "plan" ? "正在生成航线…" : frames ? "继续拍摄" : bounds ? "生成航线" : "选择建筑模型"}
+            {job === "plan" ? "正在生成航线…" : frames ? "继续拍摄" : canPlan ? "计算规划航线" :
+              bounds ? capabilities.plan ? "选择规划白模" : "生成环绕航线" : "选择建筑模型"}
           </button>
           {bounds && <details className="capture-settings">
             <summary>航线设置</summary>
             {capabilities.plan && <>
-              {modelRow("proxy", "规划白模", "用于计算单机航线")}
-              <div className="capture-fields">
-                {(["X", "Y", "Z"] as const).map((axis, i) => (
-                  <NumberField key={axis} label={`起点 ${axis}`} unit="m" value={position[i]} disabled={blocked}
-                    onChange={(n) => { const next = [...position] as Vec3; next[i] = n; setStart(next); }} />
-                ))}
-                <NumberField label="覆盖率" unit="%" value={coverage} min={1} max={100} disabled={blocked} onChange={setCoverage} />
-              </div>
-              <label className="check-row"><input type="checkbox" checked={overlap} disabled={blocked} onChange={(ev) => setOverlap(ev.target.checked)} />沿航线补拍重叠视角</label>
+              {modelRow("proxy", "规划白模", "与参考模型位置、单位一致的封闭建筑网格")}
+              <label className="capture-label">规划机数
+                <select aria-label="规划机数" value={aircraftCount} disabled={blocked || e.project.drones.length >= 2}
+                  onChange={ev => setRequestedCount(Number(ev.target.value))}>
+                  <option value={1}>单机</option><option value={2}>双机</option>
+                </select>
+              </label>
+              <p className="note">使用场景坐标（米），Y 为高度。每架飞机的终点默认与其起点相同。</p>
+              {flights.map(flight => <div key={flight.key}>
+                <h4>{flight.name}</h4>
+                {(["start", "goal"] as const).map(kind => <fieldset className="capture-endpoint" key={kind}
+                  aria-label={`${flight.name} ${kind === "start" ? "起点" : "终点"}`}>
+                  <legend>{kind === "start" ? "起点" : "终点"}（m）</legend>
+                  {(["X", "Y", "Z"] as const).map((axis, i) => <NumberField key={axis}
+                    label={axis}
+                    value={flight[kind][i]} disabled={blocked} onChange={value => {
+                      const next = [...flight[kind]] as Vec3;
+                      next[i] = value;
+                      setEndpoints(current => ({ ...current, [flight.key]: { ...current[flight.key], [kind]: next } }));
+                    }} />)}
+                </fieldset>)}
+              </div>)}
+              <NumberField label="覆盖率" unit="%" value={coverage} min={1} max={100} disabled={blocked} onChange={setCoverage} />
               <label className="check-row"><input type="checkbox" checked={demoLimits} disabled={blocked} onChange={(ev) => setDemoLimits(ev.target.checked)} />放宽转弯和爬升限制（仅仿真）</label>
-              {r?.proxy && r.frame.upAxis !== "z" && <p className="note">自动规划需将白模设置为 Z 轴朝上。</p>}
-              {e.project.drones.length > 1 && <p className="note">自动规划支持一架无人机。</p>}
+              {e.project.drones.length > 2 && <p className="note">本次集成支持含零至两架无人机的项目。</p>}
               {canPlan && frames > 0 && <button className="secondary-button full" disabled={blocked}
-                onClick={() => void computeRoute()}>重新计算航线</button>}
+                onClick={() => void computeRoute()}>重新计算规划航线</button>}
             </>}
             <h4>环绕航线</h4>
             <div className="capture-fields">
@@ -388,11 +435,15 @@ export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud }: {
               void importNuavRoute(ev.target.files?.[0]);
               ev.target.value = "";
             }} />
-            <button className="secondary-button full" disabled={!r?.reference || r.frame.upAxis !== "z" || locked || running || busy !== null || e.project.drones.length > 1}
+            {r?.frame.upAxis === "z" && <label className="check-row">
+              <input type="checkbox" checked={fileWorld} disabled={blocked} onChange={ev => setFileWorld(ev.target.checked)} />
+              JSON 使用 Aero 世界 ENU 坐标（已应用模型偏移）
+            </label>}
+            <button className="secondary-button full" disabled={!r?.reference || blocked || e.project.drones.length > 2}
               onClick={() => routeInput.current?.click()}>
-              导入 C 规划拍摄点
+              导入 C 规划航线 JSON
             </button>
-            <p className="note">导入结果须与参考模型使用相同的 Z 轴朝上坐标系。</p>
+            <p className="note">规划文件为 Z 轴朝上。v2 保留途经点，只在标记的拍摄点采图。</p>
           </details>}
         </section>
 

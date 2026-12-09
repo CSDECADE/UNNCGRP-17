@@ -7,7 +7,7 @@ export function Playback() {
   const e = useEditor();
   const { preview, playing, speed, setProgress, setPlaying } = e;
   const { duration, timed } = timing(e.project);
-  const hasPoints = e.project.viewpoints.length > 0;
+  const hasPoints = e.project.viewpoints.length > 0 || e.project.drones.some(d => d.flightPath?.length);
   const progress = useRef(e.progress);
   progress.current = e.progress;
 

@@ -1,4 +1,6 @@
 import { clearTiming } from "./project.ts";
+import { recordCapturePlanEdit } from "./capture/planStatus.ts";
+import { buildingOffsetFor, withBuildingOffset } from "./capture/buildingPlacement.ts";
 import type { Project, Selection, Vec3 } from "./types.ts";
 import { pushHistory, type History } from "./history.ts";
 
@@ -12,6 +14,7 @@ export type TransformSession = {
   base: Project;
   draft: Project;
   selection: NonNullable<Selection>;
+  initialBuildingOffset?: Vec3;
   options: TransformOptions;
 };
 
@@ -27,8 +30,13 @@ export function beginTransformSession(
   project: Project,
   selection: Selection,
   options: TransformOptions,
+  buildingOffset?: Vec3,
 ): TransformSession | null {
   if (!selection) return null;
+  if (selection.type === "captureBuilding") {
+    if (!buildingOffset || options.target !== "position") return null;
+    return { base: project, draft: project, selection, options, initialBuildingOffset: buildingOffsetFor(project, selection.id, buildingOffset) };
+  }
   const item = selectedItem(project, selection);
   if (!item || ("locked" in item && item.locked)) return null;
   if ("visible" in item && !item.visible) return null;
@@ -44,12 +52,12 @@ function readVector(value: unknown): Vec3 | null {
     ? [...value] as Vec3
     : null;
 }
-function constrainedPosition(value: Vec3, initial: Vec3, options: TransformOptions): Vec3 {
+function constrainedPosition(value: Vec3, initial: Vec3, options: TransformOptions, minHeight = 0): Vec3 {
   return value.map((n, index) => {
     if (sameNumber(n, initial[index])) return initial[index];
     if (index === 1 && options.target === "position" && options.lockHeight) return initial[1];
     const snapped = options.snap > 0 ? Math.round(n / options.snap) * options.snap : n;
-    const min = index === 1 && options.target === "position" ? 0 : -10000;
+    const min = index === 1 && options.target === "position" ? minHeight : -10000;
     return Math.max(min, Math.min(10000, snapped));
   }) as Vec3;
 }
@@ -57,6 +65,13 @@ function constrainedPosition(value: Vec3, initial: Vec3, options: TransformOptio
 /** Update a transient copy only. Timing is invalidated when the edit is committed. */
 export function updateTransformSession(session: TransformSession, values: Record<string, unknown>): TransformSession {
   const { selection, base, options } = session;
+  if (session.initialBuildingOffset) {
+    const value = readVector(values.position);
+    if (!value) return session;
+    const offset = constrainedPosition(value, session.initialBuildingOffset, options, -10000);
+    const draft = sameVector(offset, session.initialBuildingOffset) ? base : withBuildingOffset(base, selection.id, offset);
+    return { ...session, draft };
+  }
   const initial = selectedItem(base, selection)!;
   const current = selectedItem(session.draft, selection)!;
   const next = { ...current };
@@ -84,12 +99,45 @@ export function updateTransformSession(session: TransformSession, values: Record
   return { ...session, draft };
 }
 
+/** Preserve the transit nodes, arrival times and shot dwell of a manually adjusted v2 plan. */
+export function syncMovedFlightPoint(project: Project, droneId: string, time: number,
+  changes: { position?: Vec3; target?: Vec3 }): Project {
+  const drone = project.drones.find(d => d.id === droneId);
+  const path = drone?.flightPath;
+  if (!drone || !path) return project;
+  const index = path.findIndex(point => point.time === time);
+  if (index < 0) return project;
+  const arrival = path[index], next = path[index + 1];
+  if ((!changes.position || changes.position.every((v, i) => v === arrival.position[i])) &&
+      (!changes.target || changes.target.every((v, i) => v === arrival.target[i]))) return project;
+  const photoAt = (t: number) => project.viewpoints.some(v => v.droneId === droneId && v.time === t);
+  const dwell = next && photoAt(time) && !photoAt(next.time) &&
+    sameVector(arrival.position, next.position) && sameVector(arrival.target, next.target);
+  const flightPath = path.slice();
+  flightPath[index] = { ...arrival, ...changes };
+  if (dwell) flightPath[index + 1] = { ...next, ...changes };
+  return { ...project, source: "用户手动编排",
+    drones: project.drones.map(d => d.id === droneId ? { ...d, position: flightPath[0].position, flightPath } : d),
+    viewpoints: project.viewpoints.map(v => v.droneId === droneId && v.time === time ? { ...v, ...changes } : v) };
+}
+
 /** A null result means nothing changed, so history and imported times stay intact. */
 export function finishTransformSession(session: TransformSession): Project | null {
   if (session.draft === session.base) return null;
-  return session.selection.type === "viewpoint"
-    ? clearTiming(session.draft)
-    : { ...session.draft, source: "用户手动编排" };
+  if (session.selection.type === "captureBuilding") return session.draft;
+  const item = selectedItem(session.base, session.selection);
+  if (item && "droneId" in item) {
+    const moved = session.draft.viewpoints.find(v => v.id === item.id)!;
+    if (item.time !== undefined && session.base.drones.find(d => d.id === item.droneId)?.flightPath)
+      return syncMovedFlightPoint(session.draft, item.droneId, item.time, { position: moved.position, target: moved.target });
+    return clearTiming(session.draft, [item.droneId]);
+  }
+  if (item && "flightPath" in item && item.flightPath) {
+    const position = selectedItem(session.draft, session.selection)!.position;
+    if (!sameVector(position, item.position))
+      return syncMovedFlightPoint(session.draft, item.id, item.flightPath[0].time, { position });
+  }
+  return { ...session.draft, source: "用户手动编排" };
 }
 
 /** Reject stale or cancelled completions and append exactly one history entry. */
@@ -97,5 +145,6 @@ export function commitTransformHistory(history: History, session: TransformSessi
   if (!session || history.present.project !== session.base) return history;
   const project = finishTransformSession(session);
   if (!project) return history;
-  return pushHistory(history, project, label);
+  return pushHistory(history, recordCapturePlanEdit(session.base, project),
+    session.selection.type === "captureBuilding" ? "移动采集建筑" : label);
 }
