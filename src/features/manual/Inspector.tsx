@@ -1,7 +1,9 @@
 import { useEditor } from "../../core/editor";
-import { buildingOffsetFor, partRotation, unitScale, wholeBuilding } from "../../core/capture/buildingPlacement";
+import { buildingOffsetFor, isWholeBuilding } from "../../core/capture/buildingPlacement";
+import { objectRotation, unitScale } from "../../core/objectPose";
+import { sizeMode } from "../../core/transform";
 import { reorderPoint, routeFor } from "../../core/project";
-import type { Vec3 } from "../../core/types";
+import type { Orientation, Vec3 } from "../../core/types";
 import { Icon } from "../../ui/Icon";
 import { NumberField, TextField, ToolButton } from "../../ui/Controls";
 import { shortcuts } from "../../platform";
@@ -22,7 +24,8 @@ export function Inspector() {
       ? e.project.viewpoints.find((v) => v.id === s.id)
       : undefined;
   const item = model ?? drone ?? point;
-  const disabled = !!e.candidate || e.preview || !!model?.locked;
+  const disabled = !!e.candidate || e.preview || !!model?.locked || model?.visible === false || drone?.visible === false ||
+    (!!point && !e.project.drones.some(d => d.id === point.droneId && d.visible));
   const update = (values: Record<string, unknown>) => {
     if (s?.type === "captureBuilding") e.setBuildingOffset(values.position as Vec3, s.id);
     else if (s) e.patch(s.type, s.id, values);
@@ -46,31 +49,32 @@ export function Inspector() {
       ))}
     </div>
   );
+  function shapeFields(pose?: Orientation, scale = unitScale) {
+    if (!s || sizeMode[s.type] === "point") return null;
+    const selection = s;
+    const angles = objectRotation(pose);
+    const fields = (values: Vec3, rotation: boolean) => (
+      <div className="vector-fields">{values.map((value, i) =>
+        <NumberField key={i} label={rotation ? "旋转 " + "XYZ"[i] : "XYZ"[i] + " 比例"}
+          value={value} min={rotation ? -10000 : 0.1} unit={rotation ? "°" : "×"} disabled={disabled}
+          onChange={n => {
+            const next: Vec3 = [...values];
+            next[i] = n;
+            e.setObjectShape(selection, rotation ? { rotationXYZ: next } : { size: next });
+          }} />)}</div>
+    );
+    return <>
+      <h3>旋转</h3>{fields(angles, true)}
+      {sizeMode[s.type] === "scale" && <><h3>缩放比例</h3>{fields(scale, false)}</>}
+    </>;
+  }
   if (s?.type === "captureBuilding" && e.reconstruction) {
-    const part = s.id !== wholeBuilding, pose = e.project.buildingPartTransforms?.[s.id];
-    const scale = pose?.scale ?? unitScale;
+    const pose = e.project.buildingPartTransforms?.[s.id];
     return (
       <div className="inspector-scroll"><section className="property-section">
-        <h3>{part ? s.id.slice(s.id.indexOf("/node:") + 6) + " · 单栋变换" : "采集建筑偏移"}</h3>
+        <h3>{isWholeBuilding(s.id) ? "采集建筑 · 整体变换" : s.id.slice(s.id.indexOf("/node:") + 6) + " · 单栋变换"}</h3>
         {vector(buildingOffsetFor(e.project, s.id, e.reconstruction.frame.offset), "position")}
-        {part && <>
-          <h3>旋转</h3>
-          <div className="vector-fields">{partRotation(pose).map((angle, i) =>
-            <NumberField key={i} label={"旋转 " + "XYZ"[i]} value={angle} unit="°" disabled={disabled}
-              onChange={n => {
-                const rotationXYZ: Vec3 = [...partRotation(pose)];
-                rotationXYZ[i] = n;
-                e.setBuildingShape(s.id, { rotationXYZ });
-              }} />)}</div>
-          <h3>缩放比例</h3>
-          <div className="vector-fields">{["X", "Y", "Z"].map((axis, i) =>
-            <NumberField key={axis} label={axis + " 比例"} value={scale[i]} min={0.1} unit="×" disabled={disabled}
-              onChange={n => {
-                const size: Vec3 = [...scale];
-                size[i] = n;
-                e.setBuildingShape(s.id, { size });
-              }} />)}</div>
-        </>}
+        {shapeFields(pose, pose?.scale)}
         <p className="note">参考模型与规划白模同步调整。更改建筑后，请重新计算航线。</p>
       </section></div>
     );
@@ -140,26 +144,8 @@ export function Inspector() {
             <button key={view} aria-pressed={e.view === view} onClick={() => { e.setView(view); e.focus(); }}>{name}</button>
           ))}
         </div>
-        {"rotation" in item && (
-          <div className="two-fields">
-            <NumberField
-              label="旋转"
-              value={item.rotation}
-              unit="°"
-              disabled={disabled}
-              onChange={(rotation) => update({ rotation })}
-            />
-            <button
-              className="field-action"
-              onClick={() => {
-                e.setView("top");
-                e.focus();
-              }}
-            >
-              俯视定位 <Icon name="target" size={14} />
-            </button>
-          </div>
-        )}
+        {"rotation" in item && shapeFields(item, drone?.scale)}
+        {drone && <p className="note">旋转和缩放调整机身外观。预演时机身跟随航线转向，拍摄镜头仍对准拍摄点的目标。</p>}
       </section>
       <section className="property-section transform-options">
         <label>移动吸附
@@ -175,51 +161,13 @@ export function Inspector() {
           <section className="property-section">
             <h3>尺寸</h3>
             <div className="two-fields">
-              {model.kind === "cylinder" ? (
-                <NumberField
-                  label="半径"
-                  value={model.size[0] / 2}
-                  unit="m"
-                  min={0.1}
-                  disabled={disabled}
-                  onChange={(r) =>
-                    update({ size: [r * 2, model.size[1], r * 2] })
-                  }
-                />
-              ) : (
-                <NumberField
-                  label="宽度"
-                  value={model.size[0]}
-                  unit="m"
-                  min={0.1}
-                  disabled={disabled}
-                  onChange={(w) =>
-                    update({ size: [w, model.size[1], model.size[2]] })
-                  }
-                />
-              )}
-              <NumberField
-                label="高度"
-                value={model.size[1]}
-                unit="m"
-                min={0.1}
-                disabled={disabled}
-                onChange={(h) =>
-                  update({ size: [model.size[0], h, model.size[2]] })
-                }
-              />
-              {model.kind !== "cylinder" && (
-                <NumberField
-                  label="深度"
-                  value={model.size[2]}
-                  unit="m"
-                  min={0.1}
-                  disabled={disabled}
-                  onChange={(d) =>
-                    update({ size: [model.size[0], model.size[1], d] })
-                  }
-                />
-              )}
+              {(model.kind === "cylinder" ? ["直径 X", "高度", "直径 Z"] : ["宽度", "高度", "深度"]).map((label, i) =>
+                <NumberField key={label} label={label} value={model.size[i]} unit="m" min={0.1} disabled={disabled}
+                  onChange={n => {
+                    const size: Vec3 = [...model.size];
+                    size[i] = n;
+                    e.setObjectShape({ type: "model", id: model.id }, { size });
+                  }} />)}
             </div>
             {model.kind === "building" && (
               <p className="note">调整高度会拉伸整个模型。</p>

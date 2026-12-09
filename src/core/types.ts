@@ -1,26 +1,28 @@
 export type Vec3 = [number, number, number];
+/** XYZ Euler angles in degrees. Older projects store only their Y heading. */
+export type Orientation = { rotation: number; rotationXYZ?: Vec3 };
 export type PartOffsets = Record<string, Vec3>;
 /** Source GLB pivot, local scale and intrinsic XYZ rotation in degrees in the Y-up frame. */
-export type PartTransform = { pivot: Vec3; rotation: number; rotationXYZ?: Vec3; scale: Vec3 };
+export type PartTransform = Orientation & { pivot: Vec3; scale: Vec3 };
 export type PartTransforms = Record<string, PartTransform>;
 export type ModelKind = "box" | "cylinder" | "building";
-export type Model = {
+export type Model = Orientation & {
   id: string;
   kind: ModelKind;
   name: string;
   position: Vec3;
-  rotation: number;
   size: Vec3;
   color: string;
   visible: boolean;
   locked: boolean;
 };
 export type FlightPoint = { position: Vec3; target: Vec3; time: number };
-export type Drone = {
+export type Drone = Orientation & {
   id: string;
   name: string;
   position: Vec3;
-  rotation: number;
+  /** Visual scale of the aircraft body relative to the original asset. */
+  scale?: Vec3;
   color: string;
   fov: number;
   visible: boolean;

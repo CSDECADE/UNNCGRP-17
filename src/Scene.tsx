@@ -1,8 +1,10 @@
 import {
   Suspense,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   Component,
   Fragment,
   type ComponentType,
@@ -41,7 +43,11 @@ import { useEditor } from "./core/editor";
 import { poseAt, routeFor } from "./core/project";
 import type { Drone, Model, Selection, Vec3, Viewpoint } from "./core/types";
 import { useSceneInput } from "./scene/sceneInput";
-import { cameraUp } from "./scene/dragMath";
+import { cameraUp, eulerFromDegrees } from "./scene/dragMath";
+import { cameraFrustumSegments } from "./scene/cameraFrustum";
+import { FrustumSurface, FrustumSurfaceProvider, useFrustumSurfaces } from "./scene/FrustumSurfaces";
+import { DEFAULT_CAPTURE } from "./core/reconstruction";
+import { objectRotation, unitScale } from "./core/objectPose";
 import { DEFAULT_SCENE_BACKGROUND } from "./core/background";
 import { SceneBackground } from "./scene/SceneBackground";
 import { fitBackground } from "./scene/backgroundTexture";
@@ -127,15 +133,13 @@ function Asset({ kind, highlight = false }: { kind: "building" | "drone"; highli
 function Transformable({
   selection,
   position,
-  rotation = 0,
-  size,
+  rotation,
   locked = false,
   children,
 }: {
   selection: NonNullable<Selection>;
   position: Vec3;
-  rotation?: number;
-  size?: Vec3;
+  rotation?: Vec3;
   locked?: boolean;
   children: ReactNode;
 }) {
@@ -164,7 +168,7 @@ function Transformable({
     <>
       <group
         position={position}
-        rotation={[0, (rotation * Math.PI) / 180, 0]}
+        rotation={rotation && eulerFromDegrees(rotation)}
         userData={{ editorOverlay: selection.type !== "model", pickPriority: selection.type === "viewpoint" ? 2 : 0 }}
         onPointerDown={(event) => { if (!locked) input.begin(event, selection); }}
         onClick={click}
@@ -187,11 +191,10 @@ function ModelObject({ model: m }: { model: Model }) {
     <Transformable
       selection={{ type: "model", id: m.id }}
       position={m.position}
-      rotation={m.rotation}
-      size={m.size}
+      rotation={objectRotation(m)}
       locked={m.locked}
     >
-      {m.kind === "building" ? (
+      <FrustumSurface>{m.kind === "building" ? (
         <group scale={[m.size[0] / 24, m.size[1] / 18, m.size[2] / 14]}>
           <Asset kind="building" highlight={selected && !e.preview && !e.candidate && e.view !== "drone"} />
         </group>
@@ -213,7 +216,7 @@ function ModelObject({ model: m }: { model: Model }) {
           )}
           <meshStandardMaterial color={m.color} roughness={0.8} />
         </mesh>
-      )}
+      )}</FrustumSurface>
       {selected && !e.preview && !e.candidate && e.view !== "drone" && (
         <>
           <SelectionBox center={[0, m.size[1] / 2, 0]} size={m.size} />
@@ -232,61 +235,32 @@ function CameraFrustum({
   target,
   fov,
   color,
+  droneId,
 }: {
   position: Vec3;
   target: Vec3;
   fov: number;
   color: string;
+  droneId: string;
 }) {
-  const aspect = 16 / 9;
-  const line = useMemo(() => {
-    const p = new Vector3(...position),
-      towards = new Vector3(...target).sub(p);
-    const distance = Math.min(12, towards.length());
-    if (distance < 0.01) return [position, position] as Vec3[];
-    const direction = towards.normalize(),
-      up = cameraUp(position, target);
-    const right = new Vector3().crossVectors(direction, up).normalize(),
-      vertical = new Vector3().crossVectors(right, direction).normalize();
-    const height = Math.tan((fov * Math.PI) / 360) * distance,
-      center = p.clone().addScaledVector(direction, distance);
-    const corners = [
-      [-1, -1],
-      [1, -1],
-      [1, 1],
-      [-1, 1],
-    ].map(
-      ([x, y]) =>
-        center
-          .clone()
-          .addScaledVector(right, x * height * aspect)
-          .addScaledVector(vertical, y * height)
-          .toArray() as Vec3,
-    );
-    return [
-      position,
-      corners[0],
-      corners[1],
-      position,
-      corners[2],
-      corners[1],
-      corners[2],
-      corners[3],
-      position,
-      corners[0],
-      corners[3],
-    ];
-  }, [position, target, fov, aspect]);
+  const capture = useEditor().reconstruction?.capture ?? DEFAULT_CAPTURE;
+  const aspect = capture.width / capture.height;
+  const surfaces = useFrustumSurfaces(), lastRevision = useRef(-1);
+  const [{ solid, dashed }, setSegments] = useState<{ solid: Vec3[]; dashed: Vec3[] }>({ solid: [], dashed: [] });
+  useLayoutEffect(() => { lastRevision.current = -1; }, [position, target, fov, aspect, droneId]);
+  useFrame(() => {
+    if (lastRevision.current === surfaces.revision) return;
+    lastRevision.current = surfaces.revision;
+    setSegments(cameraFrustumSegments(position, target, fov, aspect, surfaces.roots, droneId));
+  });
+  if (!solid.length) return null;
   return (
-    <Line
-      userData={{ editorOverlay: true }}
-      points={line}
-      color={color}
-      lineWidth={1}
-      transparent
-      opacity={0.45}
-      raycast={() => null}
-    />
+    <group userData={{ editorOverlay: true }}>
+      <Line segments points={solid} color={color} lineWidth={1}
+        transparent opacity={0.45} depthWrite={false} raycast={() => null} />
+      {dashed.length > 0 && <Line segments points={dashed} color={color} lineWidth={1}
+        dashed dashSize={0.8} gapSize={0.5} transparent opacity={0.55} depthWrite={false} raycast={() => null} />}
+    </group>
   );
 }
 function DroneObject({ drone: d }: { drone: Drone }) {
@@ -294,14 +268,9 @@ function DroneObject({ drone: d }: { drone: Drone }) {
     pose = poseAt(e.project, d, e.progress),
     selected = e.selection?.id === d.id;
   const position = e.preview ? pose.position : d.position;
-  const yaw = e.preview
-    ? (Math.atan2(
-        pose.position[0] - pose.target[0],
-        pose.position[2] - pose.target[2],
-      ) *
-        180) /
-      Math.PI
-    : d.rotation;
+  const following = e.preview && !!(d.flightPath?.length || e.project.viewpoints.some(v => v.droneId === d.id));
+  const heading = following ? Math.atan2(position[0] - pose.target[0], position[2] - pose.target[2]) : 0;
+  const bodyScale = d.scale ?? unitScale, markerScale = Math.max(...bodyScale);
   if (!d.visible || e.view === "drone")
     return null;
   return (
@@ -309,12 +278,17 @@ function DroneObject({ drone: d }: { drone: Drone }) {
       <Transformable
         selection={{ type: "drone", id: d.id }}
         position={position}
-        rotation={yaw}
       >
-        <Asset kind="drone" />
+        <group rotation={[0, heading, 0]}>
+          <group rotation={eulerFromDegrees(following ? d.rotationXYZ ?? [0, 0, 0] : objectRotation(d))}
+            scale={bodyScale}>
+            <FrustumSurface droneId={d.id}><Asset kind="drone" /></FrustumSurface>
+          </group>
+        </group>
         <mesh
           rotation={[-Math.PI / 2, 0, 0]}
-          position={[0, -0.5, 0]}
+          position={[0, -0.5 * markerScale, 0]}
+          scale={markerScale}
           raycast={() => null}
         >
           <ringGeometry args={[2.3, selected ? 2.5 : 2.37, 64]} />
@@ -322,13 +296,14 @@ function DroneObject({ drone: d }: { drone: Drone }) {
         </mesh>
         <Label
           text={d.name}
-          position={[0, 2, 0]}
+          position={[0, 2 * markerScale, 0]}
           color={d.color}
           selected={selected}
         />
       </Transformable>
       {(selected || e.preview) && (
         <CameraFrustum
+          droneId={d.id}
           position={position}
           target={pose.target}
           fov={d.fov}
@@ -380,6 +355,7 @@ function PointObject({
       {selected && (
         <>
           <CameraFrustum
+            droneId={d.id}
             position={v.position}
             target={v.target}
             fov={d.fov}
@@ -469,8 +445,9 @@ function CameraRig({ building }: { building: RefObject<Group | null> }) {
           : e.project.viewpoints.find((x) => x.id === e.selection?.id);
     const pos = item && "target" in item && e.transformTarget === "target" ? item.target : item?.position ?? [0, 6, 0];
     const center = new Vector3(...pos);
-    const radius = item && "size" in item ? Math.max(...item.size) : 12;
-    if (item && "size" in item) center.y += item.size[1] / 2;
+    const radius = item && "size" in item ? Math.max(...item.size) :
+      item && "fov" in item ? 12 * Math.max(...(item.scale ?? unitScale)) : 12;
+    if (item && "size" in item) center.add(new Vector3(0, item.size[1] / 2, 0).applyEuler(eulerFromDegrees(objectRotation(item))));
     const direction = camera.position.clone().sub(controls.current.target).normalize();
     controls.current.target.copy(center);
     camera.position.copy(center).addScaledVector(direction, Math.max(25, radius * 3));
@@ -689,7 +666,7 @@ export function Scene({ Controls = Fragment, sparseCloud, buildingMode }: { Cont
           return hits.sort((a, b) => priority(b.object) - priority(a.object) || a.distance - b.distance);
         },
       })}>
-        <Controls><World buildingMode={buildingMode} />{sparseCloud && <SparsePoints cloud={sparseCloud} />}<CameraPreview shot={shot} fullView={fullView} /></Controls>
+        <Controls><FrustumSurfaceProvider><World buildingMode={buildingMode} /></FrustumSurfaceProvider>{sparseCloud && <SparsePoints cloud={sparseCloud} />}<CameraPreview shot={shot} fullView={fullView} /></Controls>
       </Canvas>
       {drone && !fullView && (
         <>{e.preview ? (

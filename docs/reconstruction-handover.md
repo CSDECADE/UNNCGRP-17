@@ -123,7 +123,7 @@ colmap poisson_mesher --input_path $W/dense/fused.ply --output_path $W/dense/mes
 
 - **位姿**：对齐后的相机中心和 `ground_truth/poses.json` 的 `center` 比较，计算 RMSE。只对齐了一部分照片时，记录配准率。
 - **几何**：
-  1. 参考模型 → 软件坐标：按 `reference_frame.json`，`upAxis = z` 时先将顶点和旋转中心从 `(x, y, z)` 转为 `(x, z, −y)`。若建筑节点有 `partTransforms`，以其 `pivot` 为中心先逐轴缩放，再应用 `rotationXYZ`（局部 XYZ 欧拉角，单位为度，对列向量使用 `Rx · Ry · Rz`）。只有 `rotation` 的节点使用 `[0, rotation, 0]`。最后加上该节点的 `partOffsets`（如有）和整组的 `offset`。
+  1. 参考模型 → 软件坐标：按 `reference_frame.json`，`upAxis = z` 时先将顶点和旋转中心从 `(x, y, z)` 转为 `(x, z, −y)`。若建筑节点有 `partTransforms`，以其 `pivot` 为中心先逐轴缩放，再应用 `rotationXYZ`（局部 XYZ 欧拉角，单位为度，对列向量使用 `Rx · Ry · Rz`）。只有 `rotation` 的节点使用 `[0, rotation, 0]`。加上该节点的 `partOffsets`（如有），再应用 `partTransforms["capture-building"]` 中的整组变换（如有），最后加上整组的 `offset`。
   2. 软件坐标 → ENU：`(x, y, z) → (x, −z, y)`。
   3. 在参考模型表面采样点云（例如用 trimesh），和 `fused.ply` 互相计算最近距离。
   4. 统计**精度**（重建点到参考模型的距离）和**完整度**（参考模型点到重建点的距离），在 2 cm / 5 cm / 10 cm 等阈值下给出百分比。

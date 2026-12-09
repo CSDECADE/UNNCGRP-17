@@ -6,9 +6,10 @@ import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { useEditor } from "../core/editor";
 import { activePartOffsets, activePartTransforms, buildingPartPrefix, wholeBuilding } from "../core/capture/buildingPlacement";
 import type { MeshAsset } from "../core/reconstruction";
-import { buildingNodes, buildingPivotOffset, canSelectBuildingParts, instantiate, loadGlb } from "./meshLoader";
+import { buildingNodes, buildingPivotOffset, canSelectBuildingParts, frameMatrix, instantiate, loadGlb } from "./meshLoader";
 import { useSceneInput } from "./sceneInput";
 import { useBuildingHighlight } from "./BuildingSelection";
+import { FrustumSurface } from "./FrustumSurfaces";
 
 function useAsset(asset?: MeshAsset) {
   const [loaded, setLoaded] = useState<{ hash: string; gltf: GLTF }>();
@@ -39,22 +40,21 @@ export function BuildingModels({ mode = "scene", modelRef }: { mode?: "scene" | 
   const transforms = useMemo(() => activePartTransforms(e.project, setup), [e.project.buildingPartTransforms, prefix]);
   useLayoutEffect(() => { shown?.setPlacement(offsets, transforms); }, [shown, offsets, transforms]);
   const id = e.selection?.type === "captureBuilding" ? e.selection.id : undefined;
-  const selected = id === wholeBuilding ? shown : id?.startsWith(prefix) && split ? shown?.parts.get(id.slice(prefix.length)) : undefined;
+  const selected = id === prefix + wholeBuilding ? shown : id?.startsWith(prefix) && split ? shown?.parts.get(id.slice(prefix.length)) : undefined;
   const frame = setup?.frame;
   const pivotRef = e.buildingPartPivot;
   useLayoutEffect(() => {
     if (!id || !mesh || !frame || !selected) return;
     const source = proxy ?? mesh;
     const key = selected === shown ? undefined : selected.name;
-    const offset = buildingPivotOffset(key ? source : mesh, frame, key, offsets, transforms);
+    const offset = buildingPivotOffset(source, frame, key, offsets, transforms);
     if (!offset) return;
-    if (key) {
-      const center = transforms?.[key]?.pivot ?? buildingNodes(source).find(n => n.key === key)?.bounds.getCenter(new Vector3()).toArray();
-      if (center) pivotRef.current = { id, center };
-    }
+    const center = key ? transforms?.[key]?.pivot ?? buildingNodes(source).find(n => n.key === key)?.bounds.getCenter(new Vector3()).toArray()
+      : transforms?.[wholeBuilding]?.pivot ?? offset.clone().applyMatrix4(frameMatrix({ upAxis, offset: [0, 0, 0] }).invert()).toArray();
+    if (center) pivotRef.current = { id, center };
     input.setBuildingPivot?.({ id, offset });
     return () => { pivotRef.current = null; input.setBuildingPivot?.(null); };
-  }, [input, id, mesh, proxy, frame, selected, shown, offsets, transforms, pivotRef]);
+  }, [input, id, mesh, proxy, frame, selected, shown, offsets, transforms, pivotRef, upAxis]);
   useLayoutEffect(() => {
     modelRef.current = selected ?? null;
     return () => { modelRef.current = null; };
@@ -67,7 +67,7 @@ export function BuildingModels({ mode = "scene", modelRef }: { mode?: "scene" | 
         if (shown.parts.get(node.name) === node) return { type: "captureBuilding", id: prefix + node.name } as const;
       }
     }
-    return { type: "captureBuilding", id: wholeBuilding } as const;
+    return { type: "captureBuilding", id: prefix + wholeBuilding } as const;
   }
   const click = (ev: ThreeEvent<MouseEvent>) => {
     if (ev.delta > 2 || input.suppressClick()) return;
@@ -87,7 +87,7 @@ export function BuildingModels({ mode = "scene", modelRef }: { mode?: "scene" | 
         e.select(pick(ev.object));
         e.focus();
       }}>
-      {shown && <primitive object={shown} />}
+      {shown && <FrustumSurface><primitive object={shown} /></FrustumSurface>}
     </group>
   );
 }

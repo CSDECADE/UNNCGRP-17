@@ -4,10 +4,11 @@ import { Group, Plane, Raycaster, Vector2, Vector3 } from "three";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
 import { flushSync } from "react-dom";
 import { useEditor } from "../../core/editor";
-import { buildingOffsetFor, partRotation, unitScale, wholeBuilding } from "../../core/capture/buildingPlacement";
-import { supportsTransform } from "../../core/transform";
+import { buildingOffsetFor } from "../../core/capture/buildingPlacement";
+import { objectRotation, unitScale } from "../../core/objectPose";
+import { editableItem, supportsTransform } from "../../core/transform";
 import type { Vec3 } from "../../core/types";
-import { dragPosition, editingPlane, eulerFromDegrees, planeHit, rotationDegrees, yawDegrees } from "../../scene/dragMath";
+import { dragPosition, editingPlane, eulerFromDegrees, planeHit, rotationDegrees } from "../../scene/dragMath";
 import { InputContext, type BuildingPivot, type SceneInput } from "../../scene/sceneInput";
 
 type Field = "position" | "target";
@@ -18,21 +19,20 @@ function selectedItem(e: Editor, s = e.selection) {
     if (!setup || !(setup.reference || setup.proxy)) return;
     const project = e.readProject(), pose = project.buildingPartTransforms?.[s.id];
     const position = buildingOffsetFor(project, s.id, setup.frame.offset);
-    if (s.id === wholeBuilding) return { position };
-    return { position, rotationXYZ: partRotation(pose), size: pose?.scale ?? unitScale };
+    return { position, rotationXYZ: objectRotation(pose), size: pose?.scale ?? unitScale };
   }
   const project = e.readProject();
-  return s?.type === "model" ? project.models.find(x => x.id === s.id)
-    : s?.type === "drone" ? project.drones.find(x => x.id === s.id)
-    : project.viewpoints.find(x => x.id === s?.id);
+  const item = s && editableItem(project, s);
+  if (!item) return;
+  return "rotation" in item ? { position: item.position, rotationXYZ: objectRotation(item), size: "size" in item ? item.size : item.scale ?? unitScale } : item;
 }
-type Gesture = { pointer: number; field: Field; kind: "gizmo" | "body" | "ring"; origin: Vec3; start: Vector3; plane: Plane; size?: Vec3; rotation?: number; rotationXYZ?: Vec3; started?: boolean; x: number; y: number; lastX: number; lastY: number; virtualX: number; virtualY: number };
+type Gesture = { pointer: number; field: Field; kind: "gizmo" | "body" | "ring"; origin: Vec3; start: Vector3; plane: Plane; size?: Vec3; rotationXYZ?: Vec3; started?: boolean; x: number; y: number; lastX: number; lastY: number; virtualX: number; virtualY: number };
 
 function syncHandle(object: Group, item: NonNullable<ReturnType<typeof selectedItem>>, field: Field, pivot: BuildingPivot | null) {
   object.position.set(...(field === "target" && "target" in item ? item.target : item.position));
   if (pivot) object.position.add(pivot.offset);
   if ("rotationXYZ" in item && item.rotationXYZ) object.rotation.copy(eulerFromDegrees(item.rotationXYZ));
-  else object.rotation.set(0, ("rotation" in item ? item.rotation ?? 0 : 0) * Math.PI / 180, 0);
+  else object.rotation.set(0, 0, 0);
   object.scale.set(1, 1, 1);
 }
 
@@ -102,7 +102,7 @@ export function EditorControls({ children }: { children: ReactNode }) {
       const current = latest.current;
       if (event.button !== 0 || event.altKey || gesture.current || current.preview || current.candidate || current.view === "drone" || !["select", "translate"].includes(current.tool)) return;
       const item = selectedItem(current, selection);
-      if (!item || ("locked" in item && item.locked)) return;
+      if (!item) return;
       event.stopPropagation();
       current.select(selection);
       current.setTransformTarget(field);
@@ -155,19 +155,15 @@ export function EditorControls({ children }: { children: ReactNode }) {
       }
       const start = kind !== "gizmo" ? planeHit(ray(event), plane) : object.position.clone();
       if (!start) { current.cancelTransform(); return; }
-      claim(event, { pointer: event.pointerId, field, kind, origin: [...origin], plane, start, size: "size" in item && item.size ? [...item.size] : undefined, rotation: "rotation" in item ? item.rotation : 0, rotationXYZ: "rotationXYZ" in item ? item.rotationXYZ : undefined, x: event.clientX, y: event.clientY, lastX: event.clientX, lastY: event.clientY, virtualX: event.clientX, virtualY: event.clientY });
+      claim(event, { pointer: event.pointerId, field, kind, origin: [...origin], plane, start, size: "size" in item && item.size ? [...item.size] : undefined, rotationXYZ: "rotationXYZ" in item ? item.rotationXYZ : undefined, x: event.clientX, y: event.clientY, lastX: event.clientX, lastY: event.clientY, virtualX: event.clientX, virtualY: event.clientY });
       if (kind === "gizmo") {
         controls.pointerDown(pointer(event));
         if (!controls.dragging) release(false);
       }
     };
     const rotationValues = (current: Gesture) => {
-      if (current.rotationXYZ) {
-        current.rotationXYZ = rotationDegrees(object.quaternion, current.rotationXYZ);
-        return { rotationXYZ: current.rotationXYZ };
-      }
-      current.rotation = yawDegrees(object.quaternion, current.rotation);
-      return { rotation: current.rotation };
+      current.rotationXYZ = rotationDegrees(object.quaternion, current.rotationXYZ ?? [0, 0, 0]);
+      return { rotationXYZ: current.rotationXYZ };
     };
     const move = (event: PointerEvent, consume = true) => {
       const current = gesture.current;
@@ -276,9 +272,7 @@ export function EditorControls({ children }: { children: ReactNode }) {
     if (!c || !p) return;
     const item = selectedItem(current), s = current.selection;
     const pivot = s?.type === "captureBuilding" ? buildingPivot.current : null;
-    const editable = item && s && !("locked" in item && item.locked) && !("visible" in item && !item.visible)
-      && (s.type !== "captureBuilding" || pivot?.id === s.id)
-      && (!("droneId" in item) || current.readProject().drones.some(d => d.id === item.droneId && d.visible));
+    const editable = item && s && (s.type !== "captureBuilding" || pivot?.id === s.id);
     const supported = ["translate", "rotate", "scale"].includes(current.tool) && supportsTransform(s, current.tool);
     c.enabled = !!editable && supported && !current.preview && !current.candidate && current.view !== "drone";
     if (!c.enabled || !item || !s) { c.detach(); return; }
@@ -287,14 +281,13 @@ export function EditorControls({ children }: { children: ReactNode }) {
       syncHandle(p, item, field, pivot);
     }
     c.setMode(current.tool as "translate" | "rotate" | "scale");
-    const fullRotation = current.tool === "rotate" && "rotationXYZ" in item && !!item.rotationXYZ;
-    c.setSpace(current.tool === "scale" || fullRotation ? "local" : "world");
+    c.setSpace(current.tool === "translate" ? "world" : "local");
     c.setSize(0.9);
     // Snapping is applied to changed axes by the editor transaction, never to locked axes.
     c.translationSnap = null;
     c.rotationSnap = null;
-    c.showX = fullRotation || current.tool === "scale" || (current.tool !== "rotate" && current.view !== "side");
-    c.showZ = fullRotation || current.tool === "scale" || (current.tool !== "rotate" && current.view !== "front");
+    c.showX = current.tool !== "translate" || current.view !== "side";
+    c.showZ = current.tool !== "translate" || current.view !== "front";
     c.showY = current.tool !== "translate" || (current.view !== "top" && !(current.lockHeight && field === "position"));
     if (c.object !== p) c.attach(p);
     p.updateMatrixWorld();

@@ -1,15 +1,20 @@
 import { clearTiming } from "./project.ts";
 import { recordCapturePlanEdit } from "./capture/planStatus.ts";
-import { buildingOffsetFor, partRotation, unitScale, wholeBuilding, withBuildingOffset } from "./capture/buildingPlacement.ts";
+import { buildingOffsetFor, withBuildingOffset } from "./capture/buildingPlacement.ts";
+import { objectRotation, unitScale } from "./objectPose.ts";
 import type { Project, Selection, Tool, Vec3 } from "./types.ts";
 import { pushHistory, type History } from "./history.ts";
 
 export type TransformTarget = "position" | "target";
-export function supportsTransform(selection: Selection, tool: Tool) {
-  const part = selection?.type === "captureBuilding" && selection.id !== wholeBuilding;
-  if (tool === "scale") return selection?.type === "model" || part;
-  if (tool === "rotate") return !selection || selection.type === "drone" || selection.type === "model" || part;
-  return true;
+/** Every selectable category must declare how its geometry is sized. All physical objects support XYZ rotation. */
+export const sizeMode = {
+  model: "dimensions", drone: "scale", captureBuilding: "scale", viewpoint: "point",
+} as const satisfies Record<NonNullable<Selection>["type"], "dimensions" | "scale" | "point">;
+export function supportsTransform(selection: Selection, tool: Tool, project?: Project) {
+  if (tool !== "scale" && tool !== "rotate" && tool !== "translate") return true;
+  if (project && selection && selection.type !== "captureBuilding" && !editableItem(project, selection)) return false;
+  if (tool === "translate") return true;
+  return selection ? sizeMode[selection.type] !== "point" : tool === "rotate";
 }
 
 export type TransformOptions = {
@@ -31,7 +36,14 @@ function selectedItem(project: Project, selection: NonNullable<Selection>) {
     ? project.models.find((item) => item.id === selection.id)
     : selection.type === "drone"
       ? project.drones.find((item) => item.id === selection.id)
-      : project.viewpoints.find((item) => item.id === selection.id);
+      : selection.type === "viewpoint" ? project.viewpoints.find((item) => item.id === selection.id) : undefined;
+}
+
+export function editableItem(project: Project, selection: NonNullable<Selection>) {
+  const item = selectedItem(project, selection);
+  if (!item || ("locked" in item && item.locked) || ("visible" in item && !item.visible)) return;
+  if ("droneId" in item && !project.drones.some(d => d.id === item.droneId && d.visible)) return;
+  return item;
 }
 
 export function beginTransformSession(
@@ -45,18 +57,17 @@ export function beginTransformSession(
   if (selection.type === "captureBuilding") {
     if (!buildingOffset || options.target !== "position") return null;
     return { base: project, draft: project, selection, options, initialBuildingOffset: buildingOffsetFor(project, selection.id, buildingOffset),
-      buildingPivot: selection.id === wholeBuilding ? undefined : project.buildingPartTransforms?.[selection.id]?.pivot ?? buildingPivot };
+      buildingPivot: project.buildingPartTransforms?.[selection.id]?.pivot ?? buildingPivot };
   }
-  const item = selectedItem(project, selection);
-  if (!item || ("locked" in item && item.locked)) return null;
-  if ("visible" in item && !item.visible) return null;
-  if ("droneId" in item && !project.drones.some((d) => d.id === item.droneId && d.visible)) return null;
+  if (!editableItem(project, selection)) return null;
   if (options.target === "target" && selection.type !== "viewpoint") return null;
   return { base: project, draft: project, selection: { ...selection }, options: { ...options } };
 }
 
 const sameNumber = (a: number, b: number) => Math.abs(a - b) < 1e-6;
 const sameVector = (a: Vec3, b: Vec3) => a.every((value, i) => sameNumber(value, b[i]));
+const clampAngle = (angle: number) => Math.max(-10000, Math.min(10000, angle));
+const clampSize = (size: Vec3) => size.map(n => Math.max(0.1, Math.min(10000, Math.abs(n)))) as Vec3;
 function readVector(value: unknown): Vec3 | null {
   return Array.isArray(value) && value.length === 3 && value.every((n) => typeof n === "number" && Number.isFinite(n))
     ? [...value] as Vec3
@@ -85,11 +96,11 @@ export function updateTransformSession(session: TransformSession, values: Record
     if (!pivot) return session;
     const initial = base.buildingPartTransforms?.[selection.id];
     const size = readVector(values.size);
-    const scale = size ? size.map(n => Math.max(0.1, Math.min(10000, Math.abs(n)))) as Vec3 : initial?.scale ?? unitScale;
-    const previous = partRotation(initial);
+    const scale = size ? clampSize(size) : initial?.scale ?? unitScale;
+    const previous = objectRotation(initial);
     const angles = readVector(values.rotationXYZ) ?? [...previous] as Vec3;
     if (typeof values.rotation === "number" && Number.isFinite(values.rotation)) angles[1] = values.rotation;
-    const rotationXYZ = angles.map(n => Math.max(-10000, Math.min(10000, n))) as Vec3;
+    const rotationXYZ = angles.map(clampAngle) as Vec3;
     if (sameVector(scale, initial?.scale ?? unitScale) && sameVector(rotationXYZ, previous)) return { ...session, draft: base };
     const pose = { pivot, scale, rotation: rotationXYZ[1], ...(rotationXYZ[0] !== 0 || rotationXYZ[2] !== 0 ? { rotationXYZ } : {}) };
     const transforms = { ...base.buildingPartTransforms, [selection.id]: pose };
@@ -103,15 +114,24 @@ export function updateTransformSession(session: TransformSession, values: Record
     if (vector) next.target = constrainedPosition(vector, initial.target, options);
   } else if (options.target === "position") {
     if (vector) next.position = constrainedPosition(vector, initial.position, options);
-    if ("rotation" in next && typeof values.rotation === "number" && Number.isFinite(values.rotation))
-      next.rotation = Math.max(-10000, Math.min(10000, values.rotation));
     const size = readVector(values.size);
-    if ("size" in next && size)
-      next.size = size.map((n) => Math.max(0.1, Math.min(10000, Math.abs(n)))) as Vec3;
+    if ("rotation" in next) {
+      const rotation = readVector(values.rotationXYZ);
+      if (rotation) {
+        next.rotationXYZ = rotation.map(clampAngle) as Vec3;
+        next.rotation = next.rotationXYZ[1];
+      } else if (typeof values.rotation === "number" && Number.isFinite(values.rotation)) {
+        next.rotation = clampAngle(values.rotation);
+        if (next.rotationXYZ) next.rotationXYZ = [next.rotationXYZ[0], next.rotation, next.rotationXYZ[2]];
+      }
+      if (size && "size" in next) next.size = clampSize(size);
+      else if (size && "fov" in next) next.scale = clampSize(size);
+    }
   }
   const unchanged = sameVector(next.position, initial.position)
     && (!("target" in next) || !("target" in initial) || sameVector(next.target, initial.target))
-    && (!("rotation" in next) || !("rotation" in initial) || sameNumber(next.rotation, initial.rotation))
+    && (!("rotation" in next && "rotation" in initial) || sameVector(objectRotation(next), objectRotation(initial)))
+    && (!("fov" in next && "fov" in initial) || sameVector(next.scale ?? unitScale, initial.scale ?? unitScale))
     && (!("size" in next) || !("size" in initial) || sameVector(next.size, initial.size));
   if (unchanged) return { ...session, draft: base };
   const draft: Project = selection.type === "model"
@@ -155,10 +175,10 @@ export function finishTransformSession(session: TransformSession): Project | nul
       return syncMovedFlightPoint(session.draft, item.droneId, item.time, { position: moved.position, target: moved.target });
     return clearTiming(session.draft, [item.droneId]);
   }
-  if (item && "flightPath" in item && item.flightPath) {
+  if (item && "fov" in item) {
     const position = selectedItem(session.draft, session.selection)!.position;
-    if (!sameVector(position, item.position))
-      return syncMovedFlightPoint(session.draft, item.id, item.flightPath[0].time, { position });
+    if (sameVector(position, item.position)) return session.draft;
+    if (item.flightPath) return syncMovedFlightPoint(session.draft, item.id, item.flightPath[0].time, { position });
   }
   return { ...session.draft, source: "用户手动编排" };
 }
@@ -171,7 +191,7 @@ export function commitTransformHistory(history: History, session: TransformSessi
   if (session.selection.type === "captureBuilding") {
     const id = session.selection.id;
     const old = session.base.buildingPartTransforms?.[id], next = project.buildingPartTransforms?.[id];
-    label = next === old ? "移动采集建筑" : sameVector(partRotation(next), partRotation(old)) ? "缩放采集建筑" : "旋转采集建筑";
+    label = next === old ? "移动采集建筑" : sameVector(objectRotation(next), objectRotation(old)) ? "缩放采集建筑" : "旋转采集建筑";
   }
   return pushHistory(history, recordCapturePlanEdit(session.base, project), label);
 }

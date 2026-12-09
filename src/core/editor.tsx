@@ -41,6 +41,7 @@ import { defaultReconstruction, type ReconstructionSetup } from "./reconstructio
 import { buildingOffsetFor, wholeBuilding, withBuildingOffset } from "./capture/buildingPlacement";
 import { capturePlanStatus, queueFixedShotCheck, recordCapturePlanEdit } from "./capture/planStatus";
 import {
+  supportsTransform,
   syncMovedFlightPoint,
   beginTransformSession,
   updateTransformSession,
@@ -189,7 +190,7 @@ function useEditorState() {
     }, false, "移动采集建筑");
   }
   function beginTransform(next: Selection, tool: "translate" | "rotate" | "scale"): boolean {
-    if (toolRef.current !== tool || transformSessionRef.current || candidateRef.current || previewRef.current || playingRef.current) return false;
+    if (!supportsTransform(next, tool) || toolRef.current !== tool || transformSessionRef.current || candidateRef.current || previewRef.current || playingRef.current) return false;
     const session = beginTransformSession(historyRef.current.present.project, next, {
       target: transformTargetRef.current, snap: snapRef.current, lockHeight: lockHeightRef.current,
     }, historyRef.current.present.project.buildingOffset ?? reconstructionRef.current?.frame.offset,
@@ -199,15 +200,20 @@ function useEditorState() {
     setTransientDraft(session.draft);
     return true;
   }
-  function setBuildingShape(id: string, values: { rotationXYZ: Vec3 } | { size: Vec3 }) {
-    if (!reconstructionRef.current || previewRef.current || candidateRef.current || selectionRef.current?.id !== id) return;
+  function setObjectShape(selection: NonNullable<Selection>, values: { rotationXYZ: Vec3 } | { size: Vec3 }) {
+    if (previewRef.current || playingRef.current || candidateRef.current || selectionRef.current?.id !== selection.id ||
+        !supportsTransform(selection, "rotationXYZ" in values ? "rotate" : "scale")) return;
     const pivot = buildingPartPivot.current;
-    if (!pivot || pivot.id !== id) return;
-    commit(p => {
-      const session = beginTransformSession(p, { type: "captureBuilding", id }, { target: "position", snap: 0, lockHeight: false },
-        reconstructionRef.current!.frame.offset, pivot.center);
-      return session ? recordCapturePlanEdit(p, updateTransformSession(session, values).draft) : p;
-    }, false, "rotationXYZ" in values ? "旋转采集建筑" : "缩放采集建筑");
+    if (selection.type === "captureBuilding" && pivot?.id !== selection.id) return;
+    cancelTransform();
+    const h = historyRef.current;
+    const session = beginTransformSession(h.present.project, selection, { target: "position", snap: 0, lockHeight: false },
+      reconstructionRef.current?.frame.offset, pivot?.center);
+    if (!session) return;
+    const next = commitTransformHistory(h, updateTransformSession(session, values), "rotationXYZ" in values ? "旋转对象" : "缩放对象");
+    if (next === h) return;
+    setProgress(0);
+    writeHistory(() => next);
   }
   function updateTransform(values: Record<string, unknown>) {
     const session = transformSessionRef.current;
@@ -535,7 +541,7 @@ function useEditorState() {
     loadSession,
     reconstruction: placedReconstruction,
     setBuildingOffset,
-    setBuildingShape,
+    setObjectShape,
     buildingPartPivot,
     setReconstruction,
     newProject: () => loadSession({ history: startHistory(emptyProject(), "新建项目"), checkpoints: [] }),

@@ -111,6 +111,9 @@ const vec = (v: unknown, positive = false, limit = 10000): Vec3 =>
   Array.isArray(v) && v.length === 3
     ? (v.map((n) => finite(n, positive ? 0.1 : -limit, limit)) as Vec3)
     : fail("三维坐标无效");
+function orientation(value: Record<string, unknown>) {
+  return { rotation: finite(value.rotation), ...(value.rotationXYZ !== undefined && { rotationXYZ: vec(value.rotationXYZ) }) };
+}
 const color = (c: unknown) =>
   typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c) ? c : fail("颜色格式无效");
 const bool = (x: unknown) =>
@@ -133,7 +136,7 @@ export function validateProject(input: unknown): Project {
       name: str(m.name),
       kind: m.kind as ModelKind,
       position: vec(m.position),
-      rotation: finite(m.rotation),
+      ...orientation(m),
       size: vec(m.size, true),
       color: color(m.color),
       visible: bool(m.visible),
@@ -152,7 +155,8 @@ export function validateProject(input: unknown): Project {
       id: str(d.id),
       name: str(d.name),
       position: vec(d.position),
-      rotation: finite(d.rotation),
+      ...orientation(d),
+      ...(d.scale !== undefined && { scale: vec(d.scale, true) }),
       color: color(d.color),
       fov: finite(d.fov, 10, 120),
       visible: bool(d.visible),
@@ -209,9 +213,7 @@ export function validateProject(input: unknown): Project {
   function partTransforms(value: unknown) {
     return Object.fromEntries(Object.entries(record(value)).map(([id, raw]) => {
       const part = record(raw);
-      return [id, { pivot: vec(part.pivot, false, Number.MAX_VALUE), rotation: finite(part.rotation, -10000, 10000),
-        ...(part.rotationXYZ !== undefined && { rotationXYZ: vec(part.rotationXYZ) }),
-        scale: vec(part.scale, true) }];
+      return [id, { pivot: vec(part.pivot, false, Number.MAX_VALUE), ...orientation(part), scale: vec(part.scale, true) }];
     }));
   }
   if (p.buildingPartOffsets !== undefined) project.buildingPartOffsets = partOffsets(p.buildingPartOffsets);

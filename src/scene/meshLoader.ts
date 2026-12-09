@@ -5,7 +5,7 @@ import { OBJExporter } from "three/examples/jsm/exporters/OBJExporter.js";
 import { Box3, Group, Matrix4, Vector3, MeshBasicMaterial, MeshStandardMaterial, type Material, type Mesh, type Object3D } from "three";
 import type { BuildingFrame, MeshAsset } from "../core/reconstruction";
 import type { PartOffsets, PartTransform, PartTransforms, Vec3 } from "../core/types";
-import { partRotation } from "../core/capture/buildingPlacement.ts";
+import { partRotation, wholeBuilding } from "../core/capture/buildingPlacement.ts";
 import { eulerFromDegrees } from "./dragMath.ts";
 
 let loader: GLTFLoader | null = null;
@@ -82,13 +82,14 @@ function partMatrix(axes: Matrix4, offset?: Vec3, transform?: PartTransform) {
 class BuildingInstance extends Group {
   readonly parts = new Map<string, Group>();
   private readonly axes: Matrix4;
+  private readonly translation: Matrix4;
   private readonly parentToApp: Matrix4;
   private readonly appToParent: Matrix4;
 
   constructor(gltf: GLTF, frame: BuildingFrame, offsets?: PartOffsets, transforms?: PartTransforms) {
     super();
     this.matrixAutoUpdate = false;
-    this.matrix.copy(frameMatrix(frame));
+    this.translation = new Matrix4().makeTranslation(...frame.offset);
     const model = gltf.scene.clone(true);
     this.add(model);
     if (model.matrixAutoUpdate) model.updateMatrix();
@@ -109,6 +110,8 @@ class BuildingInstance extends Group {
   }
 
   setPlacement(offsets?: PartOffsets, transforms?: PartTransforms) {
+    this.matrix.copy(this.translation).multiply(partMatrix(this.axes, undefined, transforms?.[wholeBuilding])).multiply(this.axes);
+    this.matrixWorldNeedsUpdate = true;
     for (const [key, part] of this.parts) {
       if (offsets?.[key] || transforms?.[key]) {
         part.matrix.copy(this.appToParent).multiply(partMatrix(this.axes, offsets?.[key], transforms?.[key])).multiply(this.parentToApp);
@@ -119,19 +122,19 @@ class BuildingInstance extends Group {
 }
 
 function placedBounds(gltf: GLTF, frame: BuildingFrame, offsets?: PartOffsets, transforms?: PartTransforms) {
-  const matrix = frameMatrix(frame);
+  const axes = frameMatrix({ upAxis: frame.upAxis, offset: [0, 0, 0] });
+  const root = new Matrix4().makeTranslation(...frame.offset).multiply(partMatrix(axes, undefined, transforms?.[wholeBuilding]));
   const nodes = buildingNodes(gltf);
   const bounds = new Box3();
   if (nodes.length) {
-    const axes = frameMatrix({ upAxis: frame.upAxis, offset: [0, 0, 0] });
     for (const node of nodes) {
-      const placed = new Matrix4().makeTranslation(...frame.offset).multiply(partMatrix(axes, offsets?.[node.key], transforms?.[node.key])).multiply(axes);
+      const placed = root.clone().multiply(partMatrix(axes, offsets?.[node.key], transforms?.[node.key])).multiply(axes);
       const box = node.bounds.clone().applyMatrix4(placed);
       bounds.union(box);
     }
   } else {
     const { min, max } = modelBounds(gltf);
-    bounds.set(new Vector3(...min), new Vector3(...max)).applyMatrix4(matrix);
+    bounds.set(new Vector3(...min), new Vector3(...max)).applyMatrix4(root.multiply(axes));
   }
   return bounds;
 }
@@ -150,6 +153,8 @@ export function buildingPivotOffset(gltf: GLTF, frame: BuildingFrame, partKey?: 
     return part?.bounds.getCenter(new Vector3()).applyMatrix4(frameMatrix(frame));
   }
   // The whole asset's editable translation already includes the frame offset.
+  const assembly = transforms?.[wholeBuilding];
+  if (assembly) return new Vector3(...assembly.pivot).applyMatrix4(frameMatrix({ upAxis: frame.upAxis, offset: [0, 0, 0] }));
   const bounds = placedBounds(gltf, { upAxis: frame.upAxis, offset: [0, 0, 0] }, offsets, transforms);
   if (!bounds.isEmpty()) return bounds.getCenter(new Vector3());
 }

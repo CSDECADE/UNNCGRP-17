@@ -155,7 +155,7 @@ export function App() {
         k: "scale",
       };
       if (keys[ev.key.toLowerCase()] && !e.candidate) {
-        if (!supportsTransform(e.selection, keys[ev.key.toLowerCase()])) return;
+        if (!supportsTransform(e.selection, keys[ev.key.toLowerCase()], e.project)) return;
         if (!manualControls && keys[ev.key.toLowerCase()] !== "select") return;
         if (e.view === "drone") e.setView("perspective");
         e.setTool(keys[ev.key.toLowerCase()]);
@@ -756,21 +756,21 @@ export function App() {
               label="移动 M"
               active={e.tool === "translate" && !e.preview}
               onClick={() => chooseTool("translate")}
-              disabled={locked}
+              disabled={locked || !supportsTransform(e.selection, "translate", e.project)}
             />
             <ToolButton
               icon="rotate"
               label="旋转 R"
               active={e.tool === "rotate" && !e.preview}
               onClick={() => chooseTool("rotate")}
-              disabled={locked || !supportsTransform(e.selection, "rotate")}
+              disabled={locked || !supportsTransform(e.selection, "rotate", e.project)}
             />
             <ToolButton
               icon="scale"
               label="缩放 K"
               active={e.tool === "scale" && !e.preview}
               onClick={() => chooseTool("scale")}
-              disabled={locked || !supportsTransform(e.selection, "scale")}
+              disabled={locked || !supportsTransform(e.selection, "scale", e.project)}
             />
             <div className="toolbar-divider" />
             <Dropdown.Root>
