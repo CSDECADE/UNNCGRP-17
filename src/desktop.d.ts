@@ -4,7 +4,7 @@ declare global {
     | { kind: "package"; bytes: Uint8Array; fileName: string; token: string }
     | { kind: "json"; text: string; fileName: string; token: string };
   /** One "@aero" line from tools/colmap/reconstruct-sparse.py --progress. */
-  type CaptureProgress = {
+  type ReconstructionProgress = {
     stage: "load" | "extract" | "match" | "map" | "done";
     total?: number;
     registered?: number;
@@ -44,7 +44,7 @@ declare global {
       capturePlan(request: { obj: string; start: number[]; coverage: number; demoLimits: boolean }): Promise<{ text?: string; error?: string }>;
       captureReconstruct(token: string): Promise<{ text?: string; error?: string }>;
       /** Progress of the running captureReconstruct; returns a function that unsubscribes. */
-      onCaptureProgress(callback: (progress: CaptureProgress) => void): () => void;
+      onCaptureProgress(callback: (progress: ReconstructionProgress) => void): () => void;
       saveFile(request: {
         kind: "project" | "export";
         name: string;

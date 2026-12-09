@@ -126,3 +126,15 @@ test("capture package: frames, deterministic noise, COLMAP text", () => {
   assert.match(lines[0], /^1 (-?[\d.e-]+ ){7}1 0001\.jpg$/);
   assert.match(a.colmap.camerasTxt, /\n1 PINHOLE 2048 1536 /);
 });
+
+test("live COLMAP progress becomes a displayable sparse cloud", async () => {
+  const { liveSparseCloud } = await import("../src/core/capture/sparseCloud.ts");
+  const cloud = liveSparseCloud([[1, 2, 3, 255, 0, 0], [-4, 5.5, 6, 0, 0, 255]], 5, 32);
+  assert.equal(cloud.kind, "sparse");
+  assert.deepEqual([...cloud.positions], [1, 2, 3, -4, 5.5, 6]);
+  assert.equal(cloud.colors[0], 1);
+  assert.equal(cloud.registeredImages, 5);
+  assert.throws(() => liveSparseCloud([[1, 2, 3]], 5, 32));
+  assert.throws(() => liveSparseCloud([[1, 2, 3, 0, 0, 0]], 6, 5));
+  assert.throws(() => liveSparseCloud(null, 5, 32));
+});

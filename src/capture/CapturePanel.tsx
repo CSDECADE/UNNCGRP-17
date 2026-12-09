@@ -6,7 +6,7 @@ import { applyRoute, DEFAULT_ORBIT, orbitShots, type Bounds, type OrbitOptions }
 import { OBJExporter } from "three/examples/jsm/exporters/OBJExporter.js";
 import { applyNuavCaptureRoute, buildNuavOverlapRoute } from "../core/capture/nuav";
 import { captureFrames } from "../core/capture/format";
-import { parseSparseCloud, type SparseCloud } from "../core/capture/sparseCloud";
+import { liveSparseCloud, parseSparseCloud, type SparseCloud } from "../core/capture/sparseCloud";
 import type { Vec3 } from "../core/types";
 import { loadGlb, modelBounds } from "../scene/meshLoader";
 import { NumberField } from "../ui/Controls";
@@ -49,11 +49,23 @@ function useBuildingBounds(r: ReconstructionSetup | undefined) {
   return bounds;
 }
 
-export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud }: {
+const STAGE_LABEL: Record<ReconstructionProgress["stage"], string> = {
+  load: "正在读取照片…", extract: "正在提取特征…", match: "正在匹配特征…", map: "正在建图…", done: "正在写入点云…",
+};
+
+function mappingStatus(p: ReconstructionProgress) {
+  if (p.stage !== "map" || p.registered === undefined) return STAGE_LABEL[p.stage];
+  const base = `正在建图 · 已注册 ${p.registered} / ${p.total} 张 · ${p.points3D ?? 0} 个点`;
+  return p.cloud ? base : `${base} · 注册 4 张后显示点云`;
+}
+
+export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud, onLiveCloud }: {
   hidden: boolean;
   hasCloud: boolean;
   sparsePanel: (primaryImport: boolean) => ReactNode;
   onCloud: (cloud: SparseCloud) => void;
+  /** The growing cloud while COLMAP maps; null when no reconstruction is running. */
+  onLiveCloud: (cloud: SparseCloud | null) => void;
 }) {
   const e = useEditor();
   const r = e.reconstruction;
@@ -85,6 +97,7 @@ export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud }: {
   const [overlap, setOverlap] = useState(true);
   const [ready, setReady] = useState<{ token?: string; signature: string; count: number } | null>(null);
   const [registered, setRegistered] = useState<{ token: string; images: number; total: number } | null>(null);
+  const [mapping, setMapping] = useState<ReconstructionProgress | null>(null);
   const currentSetup = (setup: ReconstructionSetup | undefined) =>
     setup && [setup.reference?.sha256, setup.proxy?.sha256, setup.frame, setup.capture, setup.attribution];
   const signature = () => {
@@ -133,6 +146,14 @@ export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud }: {
     const { token, signature: snapshot } = currentCapture;
     setError("");
     setJob("sparse");
+    setMapping({ stage: "load" });
+    const unsubscribe = desktop.onCaptureProgress?.((progress) => {
+      setMapping(progress);
+      if (progress.cloud && progress.registered && progress.total) {
+        try { onLiveCloud(liveSparseCloud(progress.cloud, progress.registered, progress.total)); }
+        catch (err) { console.error(err); }
+      }
+    });
     try {
       const result = await desktop.captureReconstruct(token);
       if (result.error || !result.text) throw new Error(result.error ?? "重建没有返回点云。");
@@ -143,6 +164,9 @@ export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud }: {
     } catch (err) {
       setError(err instanceof Error ? err.message : "无法完成稀疏重建。");
     } finally {
+      unsubscribe?.();
+      setMapping(null);
+      onLiveCloud(null);
       setJob(null);
     }
   }
@@ -443,6 +467,12 @@ export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud }: {
               {job === "sparse" ? "正在重建…" : "生成点云"}
             </button>
           }
+          {job === "sparse" && mapping && (
+            <div className="capture-progress" role="status">
+              <progress max={mapping.total || 1} value={mapping.stage === "map" ? mapping.registered ?? 0 : mapping.stage === "done" ? mapping.total ?? 1 : undefined} />
+              <span>{mappingStatus(mapping)}</span>
+            </div>
+          )}
           {sparsePanel(!readyToRebuild && !hasCloud)}
           {readyToRebuild && hasCloud && <button className="capture-text-action" disabled={blocked}
             onClick={() => void reconstruct()}>{job === "sparse" ? "正在重建…" : rebuilt ? "重新生成点云" : "生成点云"}</button>}

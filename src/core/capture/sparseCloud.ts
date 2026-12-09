@@ -22,10 +22,25 @@ export function parseSparseCloud(text: string): SparseCloud {
   }
   const sourcePointCount = dense ? input.sourcePointCount : input.points.length;
   if (!Number.isSafeInteger(sourcePointCount) || sourcePointCount < input.points.length) throw invalid();
-  const positions = new Float32Array(input.points.length * 3);
+  const { positions, colors } = cloudRows(input.points, invalid);
+  return { kind: dense ? "dense" : "sparse", sourcePointCount, positions, colors, registeredImages: input.registeredImages, totalImages: input.totalImages };
+}
+
+/** The partial cloud COLMAP reports while it is still mapping (see ReconstructionProgress). */
+export function liveSparseCloud(rows: unknown, registeredImages: number, totalImages: number): SparseCloud {
+  const invalid = () => new Error("重建进度中的点云无效。");
+  if (!Array.isArray(rows) || rows.length < 1 || rows.length > 200_000 ||
+      !Number.isSafeInteger(registeredImages) || !Number.isSafeInteger(totalImages) ||
+      registeredImages < 1 || totalImages < registeredImages) throw invalid();
+  const { positions, colors } = cloudRows(rows, invalid);
+  return { kind: "sparse", sourcePointCount: rows.length, positions, colors, registeredImages, totalImages };
+}
+
+function cloudRows(rows: unknown[], invalid: () => Error) {
+  const positions = new Float32Array(rows.length * 3);
   const colors = new Float32Array(positions.length);
   // Three vertex colors are linear, while COLMAP stores RGB bytes in sRGB.
-  for (const [i, row] of input.points.entries()) {
+  for (const [i, row] of rows.entries()) {
     if (!Array.isArray(row) || row.length !== 6) throw invalid();
     for (let axis = 0; axis < 3; axis++) {
       const coordinate = row[axis], channel = row[axis + 3];
@@ -36,5 +51,5 @@ export function parseSparseCloud(text: string): SparseCloud {
       colors[i * 3 + axis] = srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
     }
   }
-  return { kind: dense ? "dense" : "sparse", sourcePointCount, positions, colors, registeredImages: input.registeredImages, totalImages: input.totalImages };
+  return { positions, colors };
 }

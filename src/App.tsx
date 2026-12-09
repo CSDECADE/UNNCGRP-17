@@ -61,7 +61,9 @@ export function App() {
   }, [e.project.name]);
   const [clouds, setClouds] = useState<Partial<Record<SparseCloud["kind"], SparseCloud>>>({});
   const [activeCloud, setActiveCloud] = useState<SparseCloud["kind"] | "reference">("sparse");
-  const displayedCloud = activeCloud === "reference" ? undefined : clouds[activeCloud];
+  // While COLMAP maps, the growing cloud replaces whatever cloud was on the canvas.
+  const [liveCloud, setLiveCloud] = useState<SparseCloud | null>(null);
+  const displayedCloud = liveCloud ?? (activeCloud === "reference" ? undefined : clouds[activeCloud]);
   const hasCloud = !!(clouds.sparse || clouds.dense);
   const hasObjects = e.project.models.length > 0 || e.project.drones.length > 0;
   function importCloud(cloud: SparseCloud) {
@@ -635,7 +637,7 @@ export function App() {
                 </div>
               </div>
             )}
-            <CapturePanel hidden={tab !== "capture"} onCloud={importCloud} hasCloud={hasCloud} sparsePanel={(primaryImport) => (
+            <CapturePanel hidden={tab !== "capture"} onCloud={importCloud} onLiveCloud={setLiveCloud} hasCloud={hasCloud} sparsePanel={(primaryImport) => (
               <SparseCloudPanel clouds={clouds} active={activeCloud} hasReference={!!e.reconstruction?.reference} onSelect={setActiveCloud} primaryImport={primaryImport}
                 onImport={importCloud}
                 onRemove={() => {
@@ -661,7 +663,7 @@ export function App() {
           }
           aria-label="三维工作区"
         >
-          <Scene Controls={manualControls?.EditorControls} sparseCloud={displayedCloud} buildingMode={activeCloud === "reference" ? "reference" : displayedCloud ? "hidden" : "scene"} />
+          <Scene Controls={manualControls?.EditorControls} sparseCloud={displayedCloud} buildingMode={!liveCloud && activeCloud === "reference" ? "reference" : displayedCloud ? "hidden" : "scene"} />
           <div className="viewport-top-left">
             {!leftOpen && (
               <ToolButton
