@@ -1300,6 +1300,7 @@ select {
   position: absolute; top: 66px; right: 16px; width: min(240px, 32cqw); aspect-ratio: 16 / 9;
   border: 1px solid #626262; cursor: default;
 }
+.camera-preview-label.camera-select { pointer-events: auto; cursor: pointer; padding: 0 6px; }
 .dialog-status { color: #b9d9c1; font-size: 11px; line-height: 1.8; margin-bottom: 12px; }
 .text-button {
   color: #8ac9ff;

@@ -265,6 +265,7 @@ export function Inspector() {
               className="secondary-button full"
               onClick={() => {
                 e.setPreview(true);
+                e.setCameraDroneId(drone.id);
                 e.setView("drone");
               }}
             >

@@ -45,6 +45,7 @@ import { cameraUp } from "./scene/dragMath";
 import { DEFAULT_SCENE_BACKGROUND } from "./core/background";
 import { SceneBackground } from "./scene/SceneBackground";
 import { fitBackground } from "./scene/backgroundTexture";
+import type { Shot } from "./scene/captureRenderer";
 import type { SparseCloud } from "./core/capture/sparseCloud";
 import { SparsePoints } from "./scene/SparsePoints";
 import { BuildingModels } from "./scene/BuildingModels";
@@ -301,7 +302,7 @@ function DroneObject({ drone: d }: { drone: Drone }) {
         180) /
       Math.PI
     : d.rotation;
-  if (!d.visible || (e.view === "drone" && e.chosenDrone()?.id === d.id))
+  if (!d.visible || e.view === "drone")
     return null;
   return (
     <>
@@ -416,7 +417,7 @@ function CameraRig({ building }: { building: RefObject<Group | null> }) {
     controls = useRef<OrbitImpl>(null);
   useEffect(() => {
     const c = controls.current;
-    if (!c) return;
+    if (!c || e.view === "drone") return;
     const selected = e.selection?.type === "model" ? e.project.models.find(x => x.id === e.selection?.id)
       : e.selection?.type === "drone" ? e.project.drones.find(x => x.id === e.selection?.id)
       : e.project.viewpoints.find(x => x.id === e.selection?.id);
@@ -434,9 +435,9 @@ function CameraRig({ building }: { building: RefObject<Group | null> }) {
     c.update();
   }, [camera, e.view]);
   useEffect(() => {
-    if (!e.focusTick || !controls.current) return;
+    if (!e.focusTick || !controls.current || e.view === "drone") return;
     if (e.selection?.type === "captureBuilding") {
-      if (!building.current || e.view === "drone") return;
+      if (!building.current) return;
       building.current.updateWorldMatrix(true, false);
       const bounds = new Box3().setFromObject(building.current);
       if (bounds.isEmpty()) return;
@@ -479,20 +480,6 @@ function CameraRig({ building }: { building: RefObject<Group | null> }) {
     }
     controls.current.update();
   }, [e.focusTick]);
-  useFrame(() => {
-    if (e.view !== "drone") return;
-    const d = e.chosenDrone();
-    if (!d) return;
-    const selectedPoint = e.selection?.type === "viewpoint" ? e.project.viewpoints.find(v => v.id === e.selection?.id) : undefined;
-    const pose = !e.preview && selectedPoint ? selectedPoint : poseAt(e.project, d, e.progress);
-    camera.position.set(...pose.position);
-    camera.up.copy(cameraUp(pose.position, pose.target));
-    camera.lookAt(...pose.target);
-    if ("fov" in camera) {
-      (camera as import("three").PerspectiveCamera).fov = d.fov;
-      camera.updateProjectionMatrix();
-    }
-  });
   return (
     <OrbitControls
       ref={controls}
@@ -609,32 +596,32 @@ function World({ buildingMode }: { buildingMode?: "scene" | "reference" | "hidde
     </>
   );
 }
-function CameraPreview() {
-  const e = useEditor();
+function CameraPreview({ shot, fullView }: { shot?: Shot; fullView: boolean }) {
   const previewCamera = useMemo(() => new PreviewCamera(60, 16 / 9, 0.1, 1000), []);
   useFrame(({ gl, scene, camera, size }) => {
     gl.setScissorTest(false);
     gl.setViewport(0, 0, size.width, size.height);
     fitBackground(scene.background, size.width, size.height);
-    gl.render(scene, camera);
-    const point = e.selection?.type === "viewpoint" && !e.preview && e.view !== "drone"
-      ? e.project.viewpoints.find(v => v.id === e.selection?.id) : undefined;
-    const drone = point && e.project.drones.find(d => d.id === point.droneId);
-    if (!point || !drone) return;
-    previewCamera.position.set(...point.position);
-    previewCamera.up.copy(cameraUp(point.position, point.target));
-    previewCamera.lookAt(...point.target);
-    previewCamera.fov = drone.fov;
+    if (!fullView || !shot) gl.render(scene, camera);
+    if (!shot) return;
+    const width = fullView ? size.width : Math.min(240, size.width * 0.32);
+    const height = fullView ? size.height : width * 9 / 16;
+    previewCamera.position.set(...shot.position);
+    previewCamera.up.copy(cameraUp(shot.position, shot.target));
+    previewCamera.lookAt(...shot.target);
+    previewCamera.fov = shot.fov;
+    previewCamera.aspect = width / height;
     previewCamera.updateProjectionMatrix();
     const hidden: Object3D[] = [];
-    scene.traverse(object => {
-      if (object.visible && object.userData.editorOverlay) { hidden.push(object); object.visible = false; }
+    scene.traverseVisible(object => {
+      if (object.userData.editorOverlay) { hidden.push(object); object.visible = false; }
     });
-    const width = Math.min(240, size.width * 0.32), height = width * 9 / 16;
-    gl.setViewport(size.width - width - 16, size.height - height - 66, width, height);
-    gl.setScissor(size.width - width - 16, size.height - height - 66, width, height);
-    gl.setScissorTest(true);
     try {
+      if (!fullView) {
+        gl.setViewport(size.width - width - 16, size.height - height - 66, width, height);
+        gl.setScissor(size.width - width - 16, size.height - height - 66, width, height);
+        gl.setScissorTest(true);
+      }
       fitBackground(scene.background, width, height);
       gl.render(scene, previewCamera);
     }
@@ -676,14 +663,20 @@ class CanvasBoundary extends Component<
 export function Scene({ Controls = Fragment, sparseCloud, buildingMode }: { Controls?: ComponentType<{ children: ReactNode }>; sparseCloud?: SparseCloud | null; buildingMode?: "scene" | "reference" | "hidden" }) {
   const { active } = useProgress();
   const e = useEditor();
-  const currentTool = useRef(e.tool);
-  currentTool.current = e.tool;
+  const fullView = e.view === "drone";
+  const point = !e.preview && e.selection?.type === "viewpoint" ? e.project.viewpoints.find(v => v.id === e.selection?.id) : undefined;
+  const drone = e.preview || fullView ? e.cameraDrone : point && e.project.drones.find(d => d.id === point.droneId);
+  const pose = drone && (point?.droneId === drone.id ? point : poseAt(e.project, drone, e.progress));
+  const shot = drone && pose ? { position: pose.position, target: pose.target, fov: drone.fov } : undefined;
+  const pick = useRef({ tool: e.tool, fullView });
+  pick.current = { tool: e.tool, fullView };
   return (
     <CanvasBoundary>
       <Canvas shadows="basic" dpr={[1, 1.8]} gl={{ antialias: true }} events={(state) => ({
         ...canvasEvents(state),
         filter: (hits) => {
-          if (currentTool.current === "point" || currentTool.current === "target") return hits.filter(hit => {
+          if (pick.current.fullView) return [];
+          if (pick.current.tool === "point" || pick.current.tool === "target") return hits.filter(hit => {
             for (let node: Object3D | null = hit.object; node; node = node.parent)
               if (node.userData.editorOverlay) return false;
             return true;
@@ -696,11 +689,16 @@ export function Scene({ Controls = Fragment, sparseCloud, buildingMode }: { Cont
           return hits.sort((a, b) => priority(b.object) - priority(a.object) || a.distance - b.distance);
         },
       })}>
-        <Controls><World buildingMode={buildingMode} />{sparseCloud && <SparsePoints cloud={sparseCloud} />}<CameraPreview /></Controls>
+        <Controls><World buildingMode={buildingMode} />{sparseCloud && <SparsePoints cloud={sparseCloud} />}<CameraPreview shot={shot} fullView={fullView} /></Controls>
       </Canvas>
-      {e.selection?.type === "viewpoint" && !e.preview && e.view !== "drone" && (
-        <><div className="camera-preview-label">拍摄点取景 · 16:9</div>
-          <div className="camera-preview-surface" role="img" aria-label="当前拍摄点的相机取景"
+      {drone && !fullView && (
+        <>{e.preview ? (
+            <select className="camera-preview-label camera-select" aria-label="预演相机" value={drone.id}
+              onChange={event => e.setCameraDroneId(event.currentTarget.value)}>
+              {e.project.drones.map(d => <option key={d.id} value={d.id}>{d.name} 相机</option>)}
+            </select>
+          ) : <div className="camera-preview-label">拍摄点取景 · 16:9</div>}
+          <div className="camera-preview-surface" role="img" aria-label={e.preview ? `${drone.name} 实时取景` : "当前拍摄点的相机取景"}
             onPointerDown={event => event.stopPropagation()} onWheel={event => event.stopPropagation()} />
         </>
       )}

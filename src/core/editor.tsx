@@ -58,6 +58,7 @@ function useEditorState() {
     [selection, setSelectionState] = useState<Selection>(null);
   const [tool, setToolState] = useState<Tool>("select"),
     [view, setViewState] = useState<CameraView>("perspective");
+  const [cameraDroneId, setCameraDroneId] = useState<string>();
   const [progress, setProgress] = useState(0),
     [playing, setPlayingState] = useState(false),
     [speed, setSpeed] = useState(1),
@@ -143,6 +144,13 @@ function useEditorState() {
   }
   function setPreview(next: boolean) {
     if (next !== previewRef.current) cancelTransform();
+    if (next && !previewRef.current) {
+      const current = readProject();
+      setCameraDroneId(id => current.drones.some(d => d.id === id) ? id : chosenDrone(current)?.id);
+    } else if (!next) {
+      setCameraDroneId(undefined);
+      if (viewRef.current === "drone") setView("perspective");
+    }
     previewRef.current = next;
     setPreviewState(next);
   }
@@ -464,8 +472,10 @@ function useEditorState() {
     select,
     tool,
     setTool,
-    view,
+    view: view === "drone" && !project.drones.length ? "perspective" as const : view,
     setView,
+    cameraDrone: project.drones.find(d => d.id === cameraDroneId) ?? chosenDrone() ?? project.drones[0],
+    setCameraDroneId,
     progress,
     setProgress,
     playing,

@@ -193,7 +193,6 @@ export function App() {
     ["top", "俯视"],
     ["side", "侧视"],
     ["front", "正视"],
-    ["drone", "无人机相机"],
   ];
   const objectRow = (
     selection: NonNullable<Selection>,
@@ -680,7 +679,7 @@ export function App() {
             <Dropdown.Root>
               <Dropdown.Trigger asChild>
                 <button className="view-menu">
-                  {views.find((v) => v[0] === e.view)?.[1]}
+                  {e.view === "drone" ? `${e.cameraDrone?.name} 相机` : views.find(v => v[0] === e.view)?.[1]}
                   <Icon name="down" size={12} />
                 </button>
               </Dropdown.Trigger>
@@ -689,18 +688,23 @@ export function App() {
                   {views.map(([view, label]) => (
                     <MenuItem
                       key={view}
-                      icon={view === "drone" ? "camera" : "cube"}
-                      disabled={view === "drone" && !e.project.drones.length}
-                      onSelect={() => {
-                        e.setView(view);
-                        if (playback && view === "drone" && e.selection?.type !== "viewpoint") e.setPreview(true);
-                      }}
+                      icon="cube"
+                      onSelect={() => e.setView(view)}
                     >
                       {label}
                     </MenuItem>
                   ))}
+                  {e.project.drones.length > 0 && <Dropdown.Separator className="menu-separator" />}
+                  {e.project.drones.map(drone => (
+                    <MenuItem key={drone.id} icon="camera" onSelect={() => {
+                      const shot = e.selection?.type === "viewpoint" && e.project.viewpoints.find(v => v.id === e.selection?.id);
+                      if (playback && (!shot || shot.droneId !== drone.id)) e.setPreview(true);
+                      e.setCameraDroneId(drone.id);
+                      e.setView("drone");
+                    }}>{drone.name} 相机</MenuItem>
+                  ))}
                   <Dropdown.Separator className="menu-separator" />
-                  <MenuItem icon="target" onSelect={e.focus}>
+                  <MenuItem icon="target" onSelect={e.focus} disabled={e.view === "drone"}>
                     聚焦选中对象
                   </MenuItem>
                 </Dropdown.Content>
