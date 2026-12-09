@@ -107,9 +107,9 @@ const str = (s: unknown): string =>
   typeof s === "string" && s.trim().length > 0 && s.length <= 160
     ? s
     : fail("名称或标识无效");
-const vec = (v: unknown, positive = false): Vec3 =>
+const vec = (v: unknown, positive = false, limit = 10000): Vec3 =>
   Array.isArray(v) && v.length === 3
-    ? (v.map((n) => finite(n, positive ? 0.1 : -10000)) as Vec3)
+    ? (v.map((n) => finite(n, positive ? 0.1 : -limit, limit)) as Vec3)
     : fail("三维坐标无效");
 const color = (c: unknown) =>
   typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c) ? c : fail("颜色格式无效");
@@ -206,7 +206,15 @@ export function validateProject(input: unknown): Project {
   function partOffsets(value: unknown) {
     return Object.fromEntries(Object.entries(record(value)).map(([id, offset]) => [id, vec(offset)]));
   }
+  function partTransforms(value: unknown) {
+    return Object.fromEntries(Object.entries(record(value)).map(([id, raw]) => {
+      const part = record(raw);
+      return [id, { pivot: vec(part.pivot, false, Number.MAX_VALUE), rotation: finite(part.rotation, -10000, 10000),
+        scale: vec(part.scale, true) }];
+    }));
+  }
   if (p.buildingPartOffsets !== undefined) project.buildingPartOffsets = partOffsets(p.buildingPartOffsets);
+  if (p.buildingPartTransforms !== undefined) project.buildingPartTransforms = partTransforms(p.buildingPartTransforms);
   if (p.capturePlan === "edited") project.capturePlan = "edited";
   else if (p.capturePlan !== undefined) {
     const plan = record(p.capturePlan);
@@ -215,6 +223,7 @@ export function validateProject(input: unknown): Project {
     project.capturePlan = { proxySha256: plan.proxySha256, upAxis: plan.upAxis, offset: vec(plan.offset) };
     const saved = project.capturePlan;
     if (plan.partOffsets !== undefined) saved.partOffsets = partOffsets(plan.partOffsets);
+    if (plan.partTransforms !== undefined) saved.partTransforms = partTransforms(plan.partTransforms);
     if (plan.coverageGoal !== undefined) saved.coverageGoal = finite(plan.coverageGoal, 0.01, 1);
     if (plan.demoLimits !== undefined) saved.demoLimits = bool(plan.demoLimits);
     if (plan.edited !== undefined) saved.edited = bool(plan.edited);

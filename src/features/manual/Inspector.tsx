@@ -1,5 +1,5 @@
 import { useEditor } from "../../core/editor";
-import { buildingOffsetFor, wholeBuilding } from "../../core/capture/buildingPlacement";
+import { buildingOffsetFor, unitScale, wholeBuilding } from "../../core/capture/buildingPlacement";
 import { reorderPoint, routeFor } from "../../core/project";
 import type { Vec3 } from "../../core/types";
 import { Icon } from "../../ui/Icon";
@@ -46,13 +46,29 @@ export function Inspector() {
       ))}
     </div>
   );
-  if (s?.type === "captureBuilding" && e.reconstruction) return (
-    <div className="inspector-scroll"><section className="property-section">
-      <h3>{s.id === wholeBuilding ? "采集建筑偏移" : s.id.slice(s.id.indexOf("/node:") + 6) + " · 单栋偏移"}</h3>
-      {vector(buildingOffsetFor(e.project, s.id, e.reconstruction.frame.offset), "position")}
-      <p className="note">参考模型和规划白模同步移动。调整后可重新计算航线。</p>
-    </section></div>
-  );
+  if (s?.type === "captureBuilding" && e.reconstruction) {
+    const part = s.id !== wholeBuilding, pose = e.project.buildingPartTransforms?.[s.id];
+    const scale = pose?.scale ?? unitScale;
+    return (
+      <div className="inspector-scroll"><section className="property-section">
+        <h3>{part ? s.id.slice(s.id.indexOf("/node:") + 6) + " · 单栋变换" : "采集建筑偏移"}</h3>
+        {vector(buildingOffsetFor(e.project, s.id, e.reconstruction.frame.offset), "position")}
+        {part && <>
+          <NumberField label="绕 Y 轴旋转" value={pose?.rotation ?? 0} unit="°" disabled={disabled}
+            onChange={rotation => e.setBuildingShape(s.id, { rotation })} />
+          <h3>缩放比例</h3>
+          <div className="vector-fields">{["X", "Y", "Z"].map((axis, i) =>
+            <NumberField key={axis} label={axis + " 比例"} value={scale[i]} min={0.1} unit="×" disabled={disabled}
+              onChange={n => {
+                const size: Vec3 = [...scale];
+                size[i] = n;
+                e.setBuildingShape(s.id, { size });
+              }} />)}</div>
+        </>}
+        <p className="note">参考模型与规划白模同步调整。更改建筑后，请重新计算航线。</p>
+      </section></div>
+    );
+  }
   if (!item)
     return <SceneInspector />;
   const owner = point

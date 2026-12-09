@@ -7,7 +7,7 @@ import type { ReconstructionSetup } from "../core/reconstruction";
 import type { Project } from "../core/types";
 import { writeZip, type ZipEntry } from "../core/aeproj/zip";
 import { createCaptureRenderer } from "../scene/captureRenderer";
-import { activePartOffsets } from "../core/capture/buildingPlacement";
+import { activePartOffsets, activePartTransforms } from "../core/capture/buildingPlacement";
 
 export type CaptureProgress = { done: number; total: number; stage: "prepare" | "render" | "finish" };
 type Sink = { write(path: string, bytes: Uint8Array): Promise<void>; finish(): Promise<string>; abort(): Promise<void> };
@@ -70,10 +70,11 @@ export async function exportCapture(
   if (!sink) return null;
   const { width, height, jpegQuality } = setup.capture;
   const offsets = activePartOffsets(project, setup);
+  const transforms = activePartTransforms(project, setup);
   let renderer: Awaited<ReturnType<typeof createCaptureRenderer>> | null = null;
   try {
     onProgress({ done: 0, total: frames.length, stage: "prepare" });
-    renderer = await createCaptureRenderer(setup.reference, setup.frame, width, height, offsets);
+    renderer = await createCaptureRenderer(setup.reference, setup.frame, width, height, offsets, transforms);
     for (const frame of frames) {
       if (signal.aborted) throw new DOMException("cancelled", "AbortError");
       const bytes = await renderer.shoot({ position: frame.viewpoint.position, target: frame.viewpoint.target, fov: frame.drone.fov }, jpegQuality);
@@ -95,7 +96,8 @@ export async function exportCapture(
         upAxis: setup.frame.upAxis,
         offset: setup.frame.offset,
         ...(offsets && { partOffsets: offsets, partOffsetRule: "Keys are node: followed by a top-level GLB node name. Add its translation in app metres after axis conversion." }),
-        note: "model -> app: if upAxis is z, (x, y, z) -> (x, z, -y); then add offset. app -> ENU: E = x, N = -z, U = y.",
+        ...(transforms && { partTransforms: transforms, partTransformRule: "Keys identify named top-level GLB nodes. Convert the vertex and source pivot to app axes, scale about this pivot, then rotate about it around +Y in degrees. Add the part and frame offsets last." }),
+        note: "For Z-up models, convert (x, y, z) to (x, z, -y). Apply any part transform, then the part offset and frame offset. App coordinates map to ENU as E = x, N = -z, U = y.",
         attribution: setup.attribution,
       }),
     );

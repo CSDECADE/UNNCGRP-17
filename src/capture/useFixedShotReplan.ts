@@ -3,8 +3,8 @@ import type { useEditor } from "../core/editor";
 import { applyFixedShotResult, fixedShotRequest } from "../core/capture/nuav";
 import { loadGlb, plannerObj } from "../scene/meshLoader";
 import type { Project } from "../core/types";
-import { activePartOffsets } from "../core/capture/buildingPlacement";
-import { samePartOffsets } from "../core/capture/planStatus";
+import { activePartOffsets, activePartTransforms } from "../core/capture/buildingPlacement";
+import { samePartOffsets, samePartTransforms } from "../core/capture/planStatus";
 
 export function useFixedShotReplan(editor: ReturnType<typeof useEditor>, enabled: boolean, busy: boolean) {
   const live = useRef(editor);
@@ -15,7 +15,8 @@ export function useFixedShotReplan(editor: ReturnType<typeof useEditor>, enabled
   const setup = editor.reconstruction, proxy = setup?.proxy, axis = setup?.frame.upAxis, offset = setup?.frame.offset;
   const eligible = enabled && typeof plan === "object" && plan.fixedCheck === "pending" &&
     proxy && proxy.sha256 === plan.proxySha256 && axis === plan.upAxis && offset?.every((v, i) => v === plan.offset[i]) &&
-    samePartOffsets(plan.partOffsets, activePartOffsets(project, setup));
+    samePartOffsets(plan.partOffsets, activePartOffsets(project, setup)) &&
+    samePartTransforms(plan.partTransforms, activePartTransforms(project, setup));
   const paused = busy || editor.preview || !!editor.candidate || editor.isTransforming;
   const error = failure?.project === project ? failure.message : "";
 
@@ -31,7 +32,7 @@ export function useFixedShotReplan(editor: ReturnType<typeof useEditor>, enabled
           const request = fixedShotRequest(project);
           const mesh = await loadGlb(proxy);
           if (!current()) return;
-          const result = await window.p15Desktop!.capturePlan({ ...request, obj: plannerObj(mesh, { upAxis: axis, offset }, plan.partOffsets) });
+          const result = await window.p15Desktop!.capturePlan({ ...request, obj: plannerObj(mesh, { upAxis: axis, offset }, plan.partOffsets, plan.partTransforms) });
           if (!current()) return;
           if (result.error || !result.text) throw new Error(result.error || "规划器没有返回固定拍摄点航线。");
           const next = applyFixedShotResult(project, JSON.parse(result.text), request.flights);

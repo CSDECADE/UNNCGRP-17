@@ -1,12 +1,12 @@
 // The reference and proxy use the same editable building identities whenever their named roots agree.
 import { useEffect, useLayoutEffect, useMemo, useState, type RefObject } from "react";
 import type { ThreeEvent } from "@react-three/fiber";
-import type { Group, Object3D } from "three";
+import { Vector3, type Group, type Object3D } from "three";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { useEditor } from "../core/editor";
-import { activePartOffsets, buildingPartPrefix, wholeBuilding } from "../core/capture/buildingPlacement";
+import { activePartOffsets, activePartTransforms, buildingPartPrefix, wholeBuilding } from "../core/capture/buildingPlacement";
 import type { MeshAsset } from "../core/reconstruction";
-import { buildingPivotOffset, canSelectBuildingParts, instantiate, loadGlb } from "./meshLoader";
+import { buildingNodes, buildingPivotOffset, canSelectBuildingParts, instantiate, loadGlb } from "./meshLoader";
 import { useSceneInput } from "./sceneInput";
 import { useBuildingHighlight } from "./BuildingSelection";
 
@@ -36,18 +36,25 @@ export function BuildingModels({ mode = "scene", modelRef }: { mode?: "scene" | 
     [ready, mesh, reference, proxy, showReference]);
   const prefix = setup ? buildingPartPrefix(setup) : "";
   const offsets = useMemo(() => activePartOffsets(e.project, setup), [e.project.buildingPartOffsets, prefix]);
-  useLayoutEffect(() => { shown?.setPartOffsets(offsets); }, [shown, offsets]);
+  const transforms = useMemo(() => activePartTransforms(e.project, setup), [e.project.buildingPartTransforms, prefix]);
+  useLayoutEffect(() => { shown?.setPlacement(offsets, transforms); }, [shown, offsets, transforms]);
   const id = e.selection?.type === "captureBuilding" ? e.selection.id : undefined;
   const selected = id === wholeBuilding ? shown : id?.startsWith(prefix) && split ? shown?.parts.get(id.slice(prefix.length)) : undefined;
   const frame = setup?.frame;
-  const assemblyOffsets = id === wholeBuilding ? offsets : undefined;
+  const pivotRef = e.buildingPartPivot;
   useLayoutEffect(() => {
     if (!id || !mesh || !frame || !selected) return;
-    const offset = buildingPivotOffset(mesh, frame, selected === shown ? undefined : selected.name, assemblyOffsets);
+    const source = proxy ?? mesh;
+    const key = selected === shown ? undefined : selected.name;
+    const offset = buildingPivotOffset(key ? source : mesh, frame, key, offsets, transforms);
     if (!offset) return;
+    if (key) {
+      const center = transforms?.[key]?.pivot ?? buildingNodes(source).find(n => n.key === key)?.bounds.getCenter(new Vector3()).toArray();
+      if (center) pivotRef.current = { id, center };
+    }
     input.setBuildingPivot?.({ id, offset });
-    return () => input.setBuildingPivot?.(null);
-  }, [input, id, mesh, frame, selected, shown, assemblyOffsets]);
+    return () => { pivotRef.current = null; input.setBuildingPivot?.(null); };
+  }, [input, id, mesh, proxy, frame, selected, shown, offsets, transforms, pivotRef]);
   useLayoutEffect(() => {
     modelRef.current = selected ?? null;
     return () => { modelRef.current = null; };

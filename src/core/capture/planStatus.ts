@@ -1,6 +1,6 @@
 import type { ReconstructionSetup } from "../reconstruction.ts";
-import type { PartOffsets, Project, Vec3 } from "../types.ts";
-import { activePartOffsets } from "./buildingPlacement.ts";
+import type { PartOffsets, PartTransforms, Project, Vec3 } from "../types.ts";
+import { activePartOffsets, activePartTransforms } from "./buildingPlacement.ts";
 
 function sameVector(a: Vec3, b: Vec3) {
   return a === b || a.every((v, i) => v === b[i]);
@@ -10,6 +10,15 @@ export function samePartOffsets(a?: PartOffsets, b?: PartOffsets) {
   if (a === b) return true;
   const keys = Object.keys(a ?? {});
   return keys.length === Object.keys(b ?? {}).length && keys.every(key => b && Object.hasOwn(b, key) && sameVector(a![key], b[key]));
+}
+
+export function samePartTransforms(a?: PartTransforms, b?: PartTransforms) {
+  if (a === b) return true;
+  const entries = Object.entries(a ?? {});
+  return entries.length === Object.keys(b ?? {}).length && entries.every(([key, pose]) => {
+    const other = b?.[key];
+    return other && pose.rotation === other.rotation && sameVector(pose.scale, other.scale) && sameVector(pose.pivot, other.pivot);
+  });
 }
 
 function shotGeometryChanged(before: Project, after: Project) {
@@ -32,7 +41,7 @@ export function recordCapturePlanEdit(before: Project, after: Project): Project 
         d.fov !== old.fov || !sameVector(d.position, old.position));
     }));
   if (fleetChanged || shotGeometryChanged(before, after) || before.buildingOffset !== after.buildingOffset ||
-      before.buildingPartOffsets !== after.buildingPartOffsets) {
+      before.buildingPartOffsets !== after.buildingPartOffsets || before.buildingPartTransforms !== after.buildingPartTransforms) {
     if (typeof before.capturePlan !== "object") return { ...after, capturePlan: "edited" };
     const plan = { ...before.capturePlan, edited: true };
     delete plan.fixedCheck;
@@ -61,6 +70,9 @@ export function queueFixedShotCheck(before: Project, after: Project, setup?: Rec
   const offsets = activePartOffsets(after, setup);
   if (offsets) plan.partOffsets = offsets;
   else delete plan.partOffsets;
+  const transforms = activePartTransforms(after, setup);
+  if (transforms) plan.partTransforms = transforms;
+  else delete plan.partTransforms;
   return { ...after, capturePlan: plan };
 }
 
@@ -73,7 +85,8 @@ export function capturePlanStatus(project: Project, setup?: ReconstructionSetup)
     (typeof plan === "object" && plan.fixedCheck) ? "edited" : "none";
   return setup?.proxy?.sha256 === plan.proxySha256 && setup.frame.upAxis === plan.upAxis &&
     sameVector(plan.offset, project.buildingOffset ?? setup.frame.offset) &&
-    samePartOffsets(plan.partOffsets, activePartOffsets(project, setup)) ? "computed" : "scene-changed";
+    samePartOffsets(plan.partOffsets, activePartOffsets(project, setup)) &&
+    samePartTransforms(plan.partTransforms, activePartTransforms(project, setup)) ? "computed" : "scene-changed";
 }
 
 export function routeCoverage(project: Project, status: PlanStatus) {
@@ -81,4 +94,21 @@ export function routeCoverage(project: Project, status: PlanStatus) {
   if (status !== "computed") return undefined;
   const plan = project.capturePlan;
   return typeof plan === "object" && typeof plan.fixedCheck === "object" ? plan.fixedCheck : project.reportedCoverage;
+}
+
+/** Count camera stops only. The fleet finishes when the last aircraft reaches its final timed node. */
+export function routeOverviewMetrics(project: Project) {
+  const shotCounts = new Map<string, number>();
+  let latest: number | undefined;
+  let allTimed = true;
+  for (const shot of project.viewpoints) {
+    shotCounts.set(shot.droneId, (shotCounts.get(shot.droneId) ?? 0) + 1);
+    if (shot.time === undefined) allTimed = false;
+    else latest = Math.max(latest ?? 0, shot.time);
+  }
+  for (const drone of project.drones) {
+    const arrival = drone.flightPath?.at(-1)?.time;
+    if (arrival !== undefined) latest = Math.max(latest ?? 0, arrival);
+  }
+  return { shotCounts, completionTime: allTimed ? latest : undefined };
 }

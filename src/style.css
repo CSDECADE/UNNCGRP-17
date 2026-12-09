@@ -796,7 +796,7 @@ select {
   background: var(--panel);
   border: 1px solid #444;
 }
-.scene-coverage {
+.route-overview {
   position: absolute;
   top: 50px;
   left: 16px;
@@ -807,7 +807,7 @@ select {
   box-shadow: 0 2px 8px #0003;
   pointer-events: none;
 }
-.scene-coverage-toggle {
+.overview-toggle {
   width: 100%;
   justify-content: space-between;
   gap: 14px;
@@ -816,20 +816,26 @@ select {
   font-size: 11px;
   pointer-events: auto;
 }
-.scene-coverage:has([aria-expanded="true"]) { width: 174px; }
-.scene-coverage dl {
+.route-overview:has([aria-expanded="true"]) { width: 196px; }
+.coverage-ratios {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   padding: 2px 10px 8px;
   margin: 0;
 }
-.scene-coverage dt, .scene-coverage p { font-size: 10px; color: #b8c0c0; }
-.scene-coverage dd { margin: 2px 0 0; color: #91dfd7; font-size: 17px; font-variant-numeric: tabular-nums; }
-.scene-coverage p { margin: 0; padding: 0 10px 7px; overflow-wrap: anywhere; }
-.scene-coverage .coverage-warning { color: #edb86a; }
-@container (max-width: 620px) {
-  .viewport:has(.mode-banner) .scene-coverage { top: 102px; }
+.route-overview dt, .route-overview p { font-size: 10px; color: #b8c0c0; }
+.coverage-ratios dd { margin: 2px 0 0; color: #91dfd7; font-size: 17px; font-variant-numeric: tabular-nums; }
+.overview-details { margin: 0 10px 7px; border-top: 1px solid #414849; padding-top: 5px; }
+.overview-details > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.overview-details dt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.overview-details dd { flex: none; margin: 0; font-size: 11px; color: #e0e6e6; font-variant-numeric: tabular-nums; }
+.overview-aircraft { max-height: min(136px, 24vh); overflow: auto; pointer-events: auto; overscroll-behavior: contain; }
+.overview-aircraft > div + div { margin-top: 4px; }
+.route-overview p { margin: 0; padding: 0 10px 7px; overflow-wrap: anywhere; }
+.route-overview .coverage-warning { color: #edb86a; }
+@container (max-width: 700px) {
+  .viewport:has(.mode-banner, .candidate-banner) .route-overview { top: 102px; }
 }
 .scene-breadcrumb {
   font-size: 10px;

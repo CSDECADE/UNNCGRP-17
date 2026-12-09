@@ -3,6 +3,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { useEditor } from "./core/editor";
+import { supportsTransform } from "./core/transform";
 import {
   clearTiming,
   reorderPoint,
@@ -154,8 +155,7 @@ export function App() {
         k: "scale",
       };
       if (keys[ev.key.toLowerCase()] && !e.candidate) {
-        if ((keys[ev.key.toLowerCase()] === "rotate" && (e.selection?.type === "viewpoint" || e.selection?.type === "captureBuilding")) ||
-            (keys[ev.key.toLowerCase()] === "scale" && e.selection?.type !== "model")) return;
+        if (!supportsTransform(e.selection, keys[ev.key.toLowerCase()])) return;
         if (!manualControls && keys[ev.key.toLowerCase()] !== "select") return;
         if (e.view === "drone") e.setView("perspective");
         e.setTool(keys[ev.key.toLowerCase()]);
@@ -763,14 +763,14 @@ export function App() {
               label="旋转 R"
               active={e.tool === "rotate" && !e.preview}
               onClick={() => chooseTool("rotate")}
-              disabled={locked || e.selection?.type === "viewpoint" || e.selection?.type === "captureBuilding"}
+              disabled={locked || !supportsTransform(e.selection, "rotate")}
             />
             <ToolButton
               icon="scale"
               label="缩放 K"
               active={e.tool === "scale" && !e.preview}
               onClick={() => chooseTool("scale")}
-              disabled={locked || e.selection?.type !== "model"}
+              disabled={locked || !supportsTransform(e.selection, "scale")}
             />
             <div className="toolbar-divider" />
             <Dropdown.Root>

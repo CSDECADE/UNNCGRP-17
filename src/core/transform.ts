@@ -1,10 +1,17 @@
 import { clearTiming } from "./project.ts";
 import { recordCapturePlanEdit } from "./capture/planStatus.ts";
-import { buildingOffsetFor, withBuildingOffset } from "./capture/buildingPlacement.ts";
-import type { Project, Selection, Vec3 } from "./types.ts";
+import { buildingOffsetFor, unitScale, wholeBuilding, withBuildingOffset } from "./capture/buildingPlacement.ts";
+import type { Project, Selection, Tool, Vec3 } from "./types.ts";
 import { pushHistory, type History } from "./history.ts";
 
 export type TransformTarget = "position" | "target";
+export function supportsTransform(selection: Selection, tool: Tool) {
+  const part = selection?.type === "captureBuilding" && selection.id !== wholeBuilding;
+  if (tool === "scale") return selection?.type === "model" || part;
+  if (tool === "rotate") return !selection || selection.type === "drone" || selection.type === "model" || part;
+  return true;
+}
+
 export type TransformOptions = {
   target: TransformTarget;
   snap: number;
@@ -15,6 +22,7 @@ export type TransformSession = {
   draft: Project;
   selection: NonNullable<Selection>;
   initialBuildingOffset?: Vec3;
+  buildingPivot?: Vec3;
   options: TransformOptions;
 };
 
@@ -31,11 +39,13 @@ export function beginTransformSession(
   selection: Selection,
   options: TransformOptions,
   buildingOffset?: Vec3,
+  buildingPivot?: Vec3,
 ): TransformSession | null {
   if (!selection) return null;
   if (selection.type === "captureBuilding") {
     if (!buildingOffset || options.target !== "position") return null;
-    return { base: project, draft: project, selection, options, initialBuildingOffset: buildingOffsetFor(project, selection.id, buildingOffset) };
+    return { base: project, draft: project, selection, options, initialBuildingOffset: buildingOffsetFor(project, selection.id, buildingOffset),
+      buildingPivot: selection.id === wholeBuilding ? undefined : project.buildingPartTransforms?.[selection.id]?.pivot ?? buildingPivot };
   }
   const item = selectedItem(project, selection);
   if (!item || ("locked" in item && item.locked)) return null;
@@ -67,10 +77,20 @@ export function updateTransformSession(session: TransformSession, values: Record
   const { selection, base, options } = session;
   if (session.initialBuildingOffset) {
     const value = readVector(values.position);
-    if (!value) return session;
-    const offset = constrainedPosition(value, session.initialBuildingOffset, options, -10000);
-    const draft = sameVector(offset, session.initialBuildingOffset) ? base : withBuildingOffset(base, selection.id, offset);
-    return { ...session, draft };
+    if (value) {
+      const offset = constrainedPosition(value, session.initialBuildingOffset, options, -10000);
+      return { ...session, draft: sameVector(offset, session.initialBuildingOffset) ? base : withBuildingOffset(base, selection.id, offset) };
+    }
+    const { buildingPivot: pivot } = session;
+    if (!pivot) return session;
+    const initial = base.buildingPartTransforms?.[selection.id];
+    const size = readVector(values.size);
+    const scale = size ? size.map(n => Math.max(0.1, Math.min(10000, Math.abs(n)))) as Vec3 : initial?.scale ?? unitScale;
+    const rotation = typeof values.rotation === "number" && Number.isFinite(values.rotation)
+      ? Math.max(-10000, Math.min(10000, values.rotation)) : initial?.rotation ?? 0;
+    if (sameVector(scale, initial?.scale ?? unitScale) && sameNumber(rotation, initial?.rotation ?? 0)) return { ...session, draft: base };
+    const transforms = { ...base.buildingPartTransforms, [selection.id]: { pivot, scale, rotation } };
+    return { ...session, draft: { ...base, buildingPartTransforms: transforms } };
   }
   const initial = selectedItem(base, selection)!;
   const current = selectedItem(session.draft, selection)!;
@@ -145,6 +165,10 @@ export function commitTransformHistory(history: History, session: TransformSessi
   if (!session || history.present.project !== session.base) return history;
   const project = finishTransformSession(session);
   if (!project) return history;
-  return pushHistory(history, recordCapturePlanEdit(session.base, project),
-    session.selection.type === "captureBuilding" ? "移动采集建筑" : label);
+  if (session.selection.type === "captureBuilding") {
+    const id = session.selection.id;
+    const old = session.base.buildingPartTransforms?.[id], next = project.buildingPartTransforms?.[id];
+    label = next === old ? "移动采集建筑" : next?.rotation !== (old?.rotation ?? 0) ? "旋转采集建筑" : "缩放采集建筑";
+  }
+  return pushHistory(history, recordCapturePlanEdit(session.base, project), label);
 }

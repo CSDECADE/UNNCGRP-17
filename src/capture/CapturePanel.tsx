@@ -2,20 +2,20 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useEditor } from "../core/editor";
 import { fileErrorMessage } from "../core/feedback";
 import { centredOffset, meshAsset, type ReconstructionSetup } from "../core/reconstruction";
-import { activePartOffsets } from "../core/capture/buildingPlacement";
+import { activePartOffsets, activePartTransforms } from "../core/capture/buildingPlacement";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { applyRoute, DEFAULT_ORBIT, orbitShots, type OrbitOptions } from "../core/capture/orbit";
 import { applyNuavCaptureRoute, plannerWorld, type PlannerFlight } from "../core/capture/nuav";
 import { appToEnu, captureFrames } from "../core/capture/format";
 import { parseSparseCloud, type SparseCloud } from "../core/capture/sparseCloud";
-import type { PartOffsets, Project, Vec3 } from "../core/types";
+import type { PartOffsets, PartTransforms, Project, Vec3 } from "../core/types";
 import { loadGlb, modelBounds, placedModelBounds, plannerObj } from "../scene/meshLoader";
 import { NumberField } from "../ui/Controls";
 import { Icon } from "../ui/Icon";
 import { exportCapture, type CaptureProgress } from "./exportCapture";
 import { useFixedShotReplan } from "./useFixedShotReplan";
 import { createPortal } from "react-dom";
-import { SceneCoverage, coveragePercent } from "./SceneCoverage";
+import { RouteOverview, coveragePercent } from "./RouteOverview";
 
 const headings = {
   model: "建筑模型",
@@ -27,14 +27,14 @@ type CaptureStep = keyof typeof headings;
 
 function captureSignature(project: Project, setup?: ReconstructionSetup) {
   return JSON.stringify([project.viewpoints, project.drones.map(d => [d.id, d.fov]),
-    setup?.reference?.sha256, setup?.proxy?.sha256, setup?.frame, activePartOffsets(project, setup), setup?.capture, setup?.attribution]);
+    setup?.reference?.sha256, setup?.proxy?.sha256, setup?.frame, activePartOffsets(project, setup), activePartTransforms(project, setup), setup?.capture, setup?.attribution]);
 }
 
 const DEMO_ATTRIBUTION = "Drone Building Scans — Matthew Guertin, 2026. CC BY 4.0. https://github.com/Matt1Up/drone-building-scans-dataset";
 const mb = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 
 /** Bounds of the proxy (or the reference) in app coordinates. */
-function useBuildingBounds(r: ReconstructionSetup | undefined, offsets?: PartOffsets) {
+function useBuildingBounds(r: ReconstructionSetup | undefined, offsets?: PartOffsets, transforms?: PartTransforms) {
   const [local, setLocal] = useState<{ hash: string; gltf: GLTF } | null>(null);
   const asset = r?.proxy ?? r?.reference;
   useEffect(() => {
@@ -47,8 +47,8 @@ function useBuildingBounds(r: ReconstructionSetup | undefined, offsets?: PartOff
   }, [asset?.sha256]);
   return useMemo(() => {
     if (!r || !local || local.hash !== asset?.sha256) return null;
-    return placedModelBounds(local.gltf, r.frame, offsets);
-  }, [local, asset?.sha256, r?.frame, offsets]);
+    return placedModelBounds(local.gltf, r.frame, offsets, transforms);
+  }, [local, asset?.sha256, r?.frame, offsets, transforms]);
 }
 
 export function CapturePanel({ hidden, viewport, hasCloud, sparsePanel, onCloud }: {
@@ -76,7 +76,9 @@ export function CapturePanel({ hidden, viewport, hasCloud, sparsePanel, onCloud 
   const abort = useRef<AbortController | null>(null);
   const partOffsets = useMemo(() => activePartOffsets(e.committedProject, r),
     [e.committedProject.buildingPartOffsets, r?.proxy?.sha256, r?.reference?.sha256]);
-  const bounds = useBuildingBounds(r, partOffsets);
+  const partTransforms = useMemo(() => activePartTransforms(e.committedProject, r),
+    [e.committedProject.buildingPartTransforms, r?.proxy?.sha256, r?.reference?.sha256]);
+  const bounds = useBuildingBounds(r, partOffsets, partTransforms);
   const refInput = useRef<HTMLInputElement>(null), proxyInput = useRef<HTMLInputElement>(null);
   const routeInput = useRef<HTMLInputElement>(null);
   const update = (fn: (r: ReconstructionSetup) => ReconstructionSetup) => e.setReconstruction(fn);
@@ -123,14 +125,14 @@ export function CapturePanel({ hidden, viewport, hasCloud, sparsePanel, onCloud 
     const original = e.committedProject;
     try {
       const mesh = await loadGlb(r.proxy);
-      const obj = plannerObj(mesh, r.frame, partOffsets);
+      const obj = plannerObj(mesh, r.frame, partOffsets, partTransforms);
       const requested = flights.map(({ start, goal }) => ({ start: appToEnu(start), goal: appToEnu(goal) }));
       const result = await desktop.capturePlan({ obj, flights: requested, coverage: coverage / 100, demoLimits });
       if (result.error || !result.text) throw new Error(result.error ?? "规划器没有返回航线。");
       if (signature() !== snapshot || e.readProject() !== original) throw new Error("场景已更改，请重新计算航线。");
       const next = applyNuavCaptureRoute(original, JSON.parse(result.text), plannerWorld, requested);
       e.commit({ ...next, capturePlan: { proxySha256: r.proxy.sha256, upAxis: r.frame.upAxis, offset: r.frame.offset,
-        ...(partOffsets && { partOffsets }), coverageGoal: coverage / 100, demoLimits, flights: flights.map(({ start, goal }) => ({ start, goal })) } },
+        ...(partOffsets && { partOffsets }), ...(partTransforms && { partTransforms }), coverageGoal: coverage / 100, demoLimits, flights: flights.map(({ start, goal }) => ({ start, goal })) } },
         false, "计算采集航线");
       e.setMessage(`航线已生成 · ${next.viewpoints.length} 个拍摄点`);
       setEndpoints({});
@@ -191,7 +193,7 @@ export function CapturePanel({ hidden, viewport, hasCloud, sparsePanel, onCloud 
   async function centre() {
     const asset = r?.proxy ?? r?.reference;
     if (!asset || !r) return;
-    const { min, max } = placedModelBounds(await loadGlb(asset), { upAxis: r.frame.upAxis, offset: [0, 0, 0] }, partOffsets);
+    const { min, max } = placedModelBounds(await loadGlb(asset), { upAxis: r.frame.upAxis, offset: [0, 0, 0] }, partOffsets, partTransforms);
     e.setBuildingOffset(centredOffset(min, max, "y"));
   }
   function generateRoute() {
@@ -292,7 +294,8 @@ export function CapturePanel({ hidden, viewport, hasCloud, sparsePanel, onCloud 
 
   return (
     <div ref={scrollRef} className="capture-scroll" hidden={hidden}>
-      {viewport && createPortal(<SceneCoverage planning={job === "plan"} checking={fixed.checking} error={fixed.error} />, viewport)}
+      {viewport && createPortal(<RouteOverview planning={!e.candidate && job === "plan"}
+        checking={!e.candidate && fixed.checking} error={e.candidate ? "" : fixed.error} />, viewport)}
       <input ref={refInput} type="file" accept=".glb" hidden onChange={(ev) => { void loadModel("reference", ev.target.files?.[0]); ev.target.value = ""; }} />
       <input ref={proxyInput} type="file" accept=".glb" hidden onChange={(ev) => { void loadModel("proxy", ev.target.files?.[0]); ev.target.value = ""; }} />
       <div className="capture-body">

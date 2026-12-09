@@ -1,20 +1,24 @@
 import type { ReconstructionSetup } from "../reconstruction.ts";
-import type { PartOffsets, Project, Vec3 } from "../types.ts";
+import type { Project, Vec3 } from "../types.ts";
 
 export const wholeBuilding = "capture-building";
 const zero: Vec3 = [0, 0, 0];
+export const unitScale: Vec3 = [1, 1, 1];
 
 export function buildingPartPrefix(setup: ReconstructionSetup) {
   const hashes = [setup.reference?.sha256, setup.proxy?.sha256].filter(Boolean);
   return [...new Set(hashes)].sort().join("+") + "/";
 }
 
-export function activePartOffsets(project: Project, setup?: ReconstructionSetup): PartOffsets | undefined {
-  if (!setup || !project.buildingPartOffsets) return;
+function activeParts<T>(values?: Record<string, T>, setup?: ReconstructionSetup): Record<string, T> | undefined {
+  if (!setup || !values) return;
   const prefix = buildingPartPrefix(setup);
-  const entries = Object.entries(project.buildingPartOffsets).filter(([id]) => id.startsWith(prefix));
+  const entries = Object.entries(values).filter(([id]) => id.startsWith(prefix));
   if (entries.length) return Object.fromEntries(entries.map(([id, value]) => [id.slice(prefix.length), value]));
 }
+
+export const activePartOffsets = (project: Project, setup?: ReconstructionSetup) => activeParts(project.buildingPartOffsets, setup);
+export const activePartTransforms = (project: Project, setup?: ReconstructionSetup) => activeParts(project.buildingPartTransforms, setup);
 
 export function buildingOffsetFor(project: Project, id: string, frameOffset: Vec3): Vec3 {
   return id === wholeBuilding ? project.buildingOffset ?? frameOffset : project.buildingPartOffsets?.[id] ?? zero;

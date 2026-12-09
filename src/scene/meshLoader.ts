@@ -2,9 +2,9 @@
 import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { OBJExporter } from "three/examples/jsm/exporters/OBJExporter.js";
-import { Box3, Group, Matrix3, Matrix4, Vector3, MeshBasicMaterial, MeshStandardMaterial, type Material, type Mesh, type Object3D } from "three";
+import { Box3, Group, Matrix4, Vector3, MeshBasicMaterial, MeshStandardMaterial, type Material, type Mesh, type Object3D } from "three";
 import type { BuildingFrame, MeshAsset } from "../core/reconstruction";
-import type { PartOffsets } from "../core/types";
+import type { PartOffsets, PartTransform, PartTransforms, Vec3 } from "../core/types";
 
 let loader: GLTFLoader | null = null;
 function gltfLoader() {
@@ -63,46 +63,68 @@ export function canSelectBuildingParts(a: GLTF, b: GLTF = a) {
   return keys.size > 0 && keys.size === other.length && other.every(n => keys.has(n.key));
 }
 
-/** The display, native planner and photo renderer all clone the same hierarchy and apply the same offsets. */
+/** Apply local-axis scale, then yaw about the shared source pivot, then the part's translation. */
+function partMatrix(axes: Matrix4, offset?: Vec3, transform?: PartTransform) {
+  const matrix = new Matrix4();
+  if (offset) matrix.makeTranslation(...offset);
+  if (transform) {
+    const c = new Vector3(...transform.pivot).applyMatrix4(axes);
+    matrix.multiply(new Matrix4().makeTranslation(c.x, c.y, c.z))
+      .multiply(new Matrix4().makeRotationY(transform.rotation * Math.PI / 180))
+      .multiply(new Matrix4().makeScale(...transform.scale))
+      .multiply(new Matrix4().makeTranslation(-c.x, -c.y, -c.z));
+  }
+  return matrix;
+}
+
 class BuildingInstance extends Group {
   readonly parts = new Map<string, Group>();
-  private readonly appToLocal: Matrix3;
+  private readonly axes: Matrix4;
+  private readonly parentToApp: Matrix4;
+  private readonly appToParent: Matrix4;
 
-  constructor(gltf: GLTF, frame: BuildingFrame, offsets?: PartOffsets) {
+  constructor(gltf: GLTF, frame: BuildingFrame, offsets?: PartOffsets, transforms?: PartTransforms) {
     super();
     this.matrixAutoUpdate = false;
     this.matrix.copy(frameMatrix(frame));
     const model = gltf.scene.clone(true);
     this.add(model);
     if (model.matrixAutoUpdate) model.updateMatrix();
-    this.appToLocal = new Matrix3().setFromMatrix4(this.matrix.clone().multiply(model.matrix)).invert();
+    this.axes = frameMatrix({ upAxis: frame.upAxis, offset: [0, 0, 0] });
+    this.parentToApp = this.axes.clone().multiply(model.matrix);
+    this.appToParent = this.parentToApp.clone().invert();
     const children = model.children.slice();
     for (const { index, key } of buildingNodes(gltf)) {
       const part = new Group();
+      part.matrixAutoUpdate = false;
       part.name = key;
       model.add(part);
       part.add(children[index]);
       this.parts.set(key, part);
     }
-    this.setPartOffsets(offsets);
+    this.setPlacement(offsets, transforms);
     this.updateMatrixWorld(true);
   }
 
-  setPartOffsets(offsets?: PartOffsets) {
+  setPlacement(offsets?: PartOffsets, transforms?: PartTransforms) {
     for (const [key, part] of this.parts) {
-      part.position.fromArray(offsets?.[key] ?? [0, 0, 0]).applyMatrix3(this.appToLocal);
+      if (offsets?.[key] || transforms?.[key]) {
+        part.matrix.copy(this.appToParent).multiply(partMatrix(this.axes, offsets?.[key], transforms?.[key])).multiply(this.parentToApp);
+      } else part.matrix.identity();
+      part.matrixWorldNeedsUpdate = true;
     }
   }
 }
 
-function placedBounds(gltf: GLTF, frame: BuildingFrame, offsets?: PartOffsets) {
+function placedBounds(gltf: GLTF, frame: BuildingFrame, offsets?: PartOffsets, transforms?: PartTransforms) {
   const matrix = frameMatrix(frame);
   const nodes = buildingNodes(gltf);
   const bounds = new Box3();
   if (nodes.length) {
+    const axes = frameMatrix({ upAxis: frame.upAxis, offset: [0, 0, 0] });
     for (const node of nodes) {
-      const box = node.bounds.clone().applyMatrix4(matrix);
-      if (offsets?.[node.key]) box.translate(new Vector3(...offsets[node.key]));
+      const placed = new Matrix4().makeTranslation(...frame.offset).multiply(partMatrix(axes, offsets?.[node.key], transforms?.[node.key])).multiply(axes);
+      const box = node.bounds.clone().applyMatrix4(placed);
       bounds.union(box);
     }
   } else {
@@ -112,27 +134,29 @@ function placedBounds(gltf: GLTF, frame: BuildingFrame, offsets?: PartOffsets) {
   return bounds;
 }
 
-export function placedModelBounds(gltf: GLTF, frame: BuildingFrame, offsets?: PartOffsets) {
-  const bounds = placedBounds(gltf, frame, offsets);
+export function placedModelBounds(gltf: GLTF, frame: BuildingFrame, offsets?: PartOffsets, transforms?: PartTransforms) {
+  const bounds = placedBounds(gltf, frame, offsets, transforms);
   return { min: bounds.min.toArray(), max: bounds.max.toArray() };
 }
 
 /** World-space vector from the editable translation to the displayed geometry's center. */
-export function buildingPivotOffset(gltf: GLTF, frame: BuildingFrame, partKey?: string, offsets?: PartOffsets) {
+export function buildingPivotOffset(gltf: GLTF, frame: BuildingFrame, partKey?: string, offsets?: PartOffsets, transforms?: PartTransforms) {
   if (partKey !== undefined) {
+    const pose = transforms?.[partKey];
+    if (pose) return new Vector3(...pose.pivot).applyMatrix4(frameMatrix(frame));
     const part = buildingNodes(gltf).find(node => node.key === partKey);
     return part?.bounds.getCenter(new Vector3()).applyMatrix4(frameMatrix(frame));
   }
   // The whole asset's editable translation already includes the frame offset.
-  const bounds = placedBounds(gltf, { upAxis: frame.upAxis, offset: [0, 0, 0] }, offsets);
+  const bounds = placedBounds(gltf, { upAxis: frame.upAxis, offset: [0, 0, 0] }, offsets, transforms);
   if (!bounds.isEmpty()) return bounds.getCenter(new Vector3());
 }
 
 /** Put the proxy, endpoints and the planner's Z=0 ground in the same metre-scale ENU frame. */
-export function plannerObj(gltf: GLTF, frame: BuildingFrame, offsets?: PartOffsets): string {
+export function plannerObj(gltf: GLTF, frame: BuildingFrame, offsets?: PartOffsets, transforms?: PartTransforms): string {
   const root = new Group();
   root.rotation.x = Math.PI / 2;
-  root.add(new BuildingInstance(gltf, frame, offsets));
+  root.add(new BuildingInstance(gltf, frame, offsets, transforms));
   root.updateMatrixWorld(true);
   return new OBJExporter().parse(root);
 }
@@ -151,8 +175,8 @@ export function modelBounds(gltf: GLTF): { min: [number, number, number]; max: [
  * Clone for display or capture. Photogrammetry textures already contain the lighting, so the
  * reference is drawn unlit; the proxy gets a uniform light-grey lit material.
  */
-export function instantiate(gltf: GLTF, frame: BuildingFrame, style: "reference" | "proxy", offsets?: PartOffsets) {
-  const root = new BuildingInstance(gltf, frame, offsets);
+export function instantiate(gltf: GLTF, frame: BuildingFrame, style: "reference" | "proxy", offsets?: PartOffsets, transforms?: PartTransforms) {
+  const root = new BuildingInstance(gltf, frame, offsets, transforms);
   const converted = new Map<Material, Material>();
   root.traverse((o: Object3D) => {
     if (!("isMesh" in o)) return;

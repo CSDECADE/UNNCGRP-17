@@ -4,9 +4,9 @@ import { test } from "node:test";
 import { Box3, Vector3 } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { buildingPivotOffset, canSelectBuildingParts, instantiate, placedModelBounds, plannerObj } from "../src/scene/meshLoader.ts";
-import { activePartOffsets, buildingPartPrefix } from "../src/core/capture/buildingPlacement.ts";
+import { activePartOffsets, activePartTransforms, buildingPartPrefix, wholeBuilding } from "../src/core/capture/buildingPlacement.ts";
 import { applyNuavCaptureRoute, fixedShotRequest, plannerWorld } from "../src/core/capture/nuav.ts";
-import { capturePlanStatus, queueFixedShotCheck, recordCapturePlanEdit, routeCoverage } from "../src/core/capture/planStatus.ts";
+import { capturePlanStatus, queueFixedShotCheck, recordCapturePlanEdit, routeCoverage, routeOverviewMetrics } from "../src/core/capture/planStatus.ts";
 import { applyRoute } from "../src/core/capture/orbit.ts";
 import { appToEnu, buildCapturePackage } from "../src/core/capture/format.ts";
 import { emptyProject, makeDrone, poseAt, timing, validateProject } from "../src/core/project.ts";
@@ -15,7 +15,7 @@ import { packSession, unpackSession } from "../src/core/aeproj/package.ts";
 import { sessionWithBuildingPlacement, pushHistory, redoHistory, startHistory, undoHistory } from "../src/core/history.ts";
 import { analyzeRoutes } from "../src/features/analysis/route-analysis.ts";
 
-import { beginTransformSession, updateTransformSession, commitTransformHistory, syncMovedFlightPoint } from "../src/core/transform.ts";
+import { beginTransformSession, updateTransformSession, commitTransformHistory, supportsTransform, syncMovedFlightPoint } from "../src/core/transform.ts";
 import type { PartOffsets, Project, Vec3 } from "../src/core/types.ts";
 
 const point = (x: number, y: number, z: number) => ({ x, y, z });
@@ -47,6 +47,21 @@ test("coverage overlay uses reported ratios, including zero, and suppresses miss
   const fixed = { overall: 0.63, effective: 1, targetMet: true };
   assert.deepEqual(routeCoverage({ ...restored, capturePlan: {
     proxySha256: "a".repeat(64), ...plannerWorld, fixedCheck: fixed } }, "computed"), fixed);
+});
+
+test("route overview counts only shots and includes a later finish by an aircraft with no shots", () => {
+  const scene = applyNuavCaptureRoute(emptyProject(), plan, plannerWorld);
+  const [first, second] = scene.drones;
+  second.flightPath!.at(-1)!.time = 19.75;
+  const metrics = routeOverviewMetrics(scene);
+  assert.deepEqual(scene.drones.map(d => metrics.shotCounts.get(d.id) ?? 0), [1, 0]);
+  assert.equal(metrics.completionTime, 19.75);
+  const shot = scene.viewpoints[0];
+  const untimed = { ...scene, viewpoints: [{ ...shot, time: undefined }], drones: [{ ...first, flightPath: undefined }, second] };
+  assert.equal(routeOverviewMetrics(untimed).completionTime, undefined);
+  assert.equal(routeOverviewMetrics(emptyProject()).completionTime, undefined);
+  const instant = { ...untimed, drones: [untimed.drones[0]], viewpoints: [{ ...shot, time: 0 }] };
+  assert.equal(routeOverviewMetrics(instant).completionTime, 0);
 });
 
 test("dual v2 maps aircraft by id, replays bends, dwell and separate endpoints, and exports only shots", async () => {
@@ -178,6 +193,87 @@ test("an individual building move survives undo and project restore and matches 
   const incompatible = { ...peer, scene: peer.scene.clone(true) };
   incompatible.scene.children[0].userData.name = "different";
   assert.equal(canSelectBuildingParts(gltf, incompatible), false);
+});
+
+test("a named building's rotation and scale survive history, package restore and planner invalidation", async () => {
+  const asset = await meshAsset("campus.glb", await readFile(new URL("./fixtures/campus.glb", import.meta.url)));
+  const setup = { ...defaultReconstruction(), proxy: asset, reference: asset, frame: plannerWorld };
+  const selected = { type: "captureBuilding", id: buildingPartPrefix(setup) + "node:Building_A" } as const;
+  const assembly = { ...selected, id: wholeBuilding };
+  for (const tool of ["rotate", "scale"] as const) {
+    assert.equal(supportsTransform(selected, tool), true);
+    assert.equal(supportsTransform(assembly, tool), false);
+    assert.equal(supportsTransform({ type: "viewpoint", id: "shot" }, tool), false);
+  }
+  const base = { ...applyNuavCaptureRoute(emptyProject(), plan, plannerWorld),
+    capturePlan: { ...plannerWorld, proxySha256: asset.sha256 } };
+  const initial = startHistory(base), pivot: Vec3 = [-4, -19, 8];
+  const options = { target: "position" as const, lockHeight: false, snap: 0 };
+  const drag = beginTransformSession(base, selected, options, setup.frame.offset, pivot)!;
+  const rotated = updateTransformSession(drag, { rotation: 90 });
+  assert.equal(commitTransformHistory(initial, updateTransformSession(rotated, { rotation: 0 })), initial);
+  assert.equal(commitTransformHistory(initial, null), initial);
+  const turned = commitTransformHistory(initial, rotated);
+  const resize = beginTransformSession(turned.present.project, selected, options, setup.frame.offset)!;
+  const resized = commitTransformHistory(turned, updateTransformSession(resize, { size: [1.5, 1, 0.8] }));
+  const project = resized.present.project, poses = activePartTransforms(project, setup);
+  assert.deepEqual(poses, { "node:Building_A": { pivot, rotation: 90, scale: [1.5, 1, 0.8] } });
+  assert.equal(activePartTransforms(project, { ...setup, proxy: { ...asset, sha256: "0".repeat(64) } }), undefined);
+  assert.equal(capturePlanStatus(project, setup), "edited");
+  const pending = queueFixedShotCheck(project, { ...project, viewpoints: [] }, setup);
+  assert.deepEqual(typeof pending.capturePlan === "object" && pending.capturePlan.partTransforms, poses);
+  const computed = { ...project, capturePlan: { ...base.capturePlan, partTransforms: poses } };
+  assert.equal(capturePlanStatus(validateProject(computed), setup), "computed");
+  assert.equal(capturePlanStatus({ ...computed, buildingPartTransforms: undefined }, setup), "scene-changed");
+  const packed = await packSession({ history: resized, reconstruction: setup, checkpoints: [] }, { generator: { name: "test", version: "1" } });
+  const { history } = (await unpackSession(packed)).session;
+  assert.deepEqual(history.present.project, project);
+  assert.deepEqual(undoHistory(history).present.project, turned.present.project);
+  assert.deepEqual(redoHistory(undoHistory(history)).present.project, project);
+});
+
+test("the planner, reference and proxy apply scale then yaw about one pivot, independently of other nodes", async () => {
+  const bytes = await readFile(new URL("./fixtures/campus.glb", import.meta.url));
+  const load = () => new GLTFLoader().parseAsync(Uint8Array.from(bytes).buffer, "");
+  const proxy = await load(), reference = await load();
+  // Different geometry centers in matching assets must not introduce different rotation centers.
+  reference.scene.children[0].position.x += 2;
+  reference.scene.position.z += 3;
+  const key = "node:Building_A", pivot: Vec3 = [-4, -19, 8], frameOffset: Vec3 = [12, 4, -1.5];
+  const offsets: PartOffsets = { [key]: [3, 1, -2] }, scale: Vec3 = [1.5, 1.2, 0.75];
+  const transforms = { [key]: { rotation: 90, scale, pivot } };
+  for (const upAxis of ["z", "y"] as const) {
+    const frame = { upAxis, offset: frameOffset };
+    const center = new Vector3(...(upAxis === "z" ? [-4, 8, 19] as Vec3 : pivot)).add(new Vector3(...frameOffset));
+    const expected = (v: Vector3) => {
+      const d = v.clone().sub(center);
+      return new Vector3(d.z * scale[2], d.y * scale[1], -d.x * scale[0]).add(center).add(new Vector3(...offsets[key]));
+    };
+    for (const [mesh, style] of [[proxy, "proxy"], [reference, "reference"]] as const) {
+      const before = instantiate(mesh, frame, style), after = instantiate(mesh, frame, style, offsets, transforms);
+      assert.ok(buildingPivotOffset(mesh, frame, key, offsets, transforms)!.distanceTo(center) < 1e-6);
+      for (const [name, group] of after.parts) {
+        const oldBox = new Box3().setFromObject(before.parts.get(name)!);
+        const want = name === key ? new Box3().setFromPoints([expected(oldBox.min), expected(oldBox.max)]) : oldBox;
+        const actual = new Box3().setFromObject(group);
+        assert.ok(actual.min.distanceTo(want.min) < 1e-6 && actual.max.distanceTo(want.max) < 1e-6, style + name);
+      }
+      const box = new Box3().setFromObject(after), bounds = placedModelBounds(mesh, frame, offsets, transforms);
+      assert.ok(box.min.distanceTo(new Vector3(...bounds.min)) < 1e-6 && box.max.distanceTo(new Vector3(...bounds.max)) < 1e-6);
+    }
+    const original = plannerObj(proxy, frame).split("\n"), changed = plannerObj(proxy, frame, offsets, transforms).split("\n");
+    let node = "";
+    for (const [i, line] of original.entries()) {
+      if (line.startsWith("o ")) node = line.slice(2);
+      if (!line.startsWith("v ")) continue;
+      if (node !== "Building_A") { assert.equal(changed[i], line); continue; }
+      const vertex = (s: string) => {
+        const [x, north, up] = s.slice(2).split(" ").map(Number);
+        return new Vector3(x, up, -north);
+      };
+      assert.ok(vertex(changed[i]).distanceTo(expected(vertex(line))) < 1e-6);
+    }
+  }
 });
 
 test("moving the capture building changes both asset frames and survives save, undo and redo", async () => {

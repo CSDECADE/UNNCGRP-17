@@ -79,6 +79,7 @@ function useEditorState() {
     transformTargetRef = useRef(transformTarget), snapRef = useRef(snap),
     lockHeightRef = useRef(lockHeight), transformSessionRef = useRef<TransformSession | null>(null);
   const project = candidate ?? transientDraft ?? history.present.project;
+  const buildingPartPivot = useRef<{ id: string; center: Vec3 } | null>(null);
   const placedReconstruction = useMemo(() => {
     if (!reconstruction || !project.buildingOffset) return reconstruction;
     return { ...reconstruction, frame: { ...reconstruction.frame, offset: project.buildingOffset } };
@@ -191,11 +192,22 @@ function useEditorState() {
     if (toolRef.current !== tool || transformSessionRef.current || candidateRef.current || previewRef.current || playingRef.current) return false;
     const session = beginTransformSession(historyRef.current.present.project, next, {
       target: transformTargetRef.current, snap: snapRef.current, lockHeight: lockHeightRef.current,
-    }, historyRef.current.present.project.buildingOffset ?? reconstructionRef.current?.frame.offset);
+    }, historyRef.current.present.project.buildingOffset ?? reconstructionRef.current?.frame.offset,
+      buildingPartPivot.current?.id === next?.id ? buildingPartPivot.current?.center : undefined);
     if (!session) return false;
     transformSessionRef.current = session;
     setTransientDraft(session.draft);
     return true;
+  }
+  function setBuildingShape(id: string, values: { rotation: number } | { size: Vec3 }) {
+    if (!reconstructionRef.current || previewRef.current || candidateRef.current || selectionRef.current?.id !== id) return;
+    const pivot = buildingPartPivot.current;
+    if (!pivot || pivot.id !== id) return;
+    commit(p => {
+      const session = beginTransformSession(p, { type: "captureBuilding", id }, { target: "position", snap: 0, lockHeight: false },
+        reconstructionRef.current!.frame.offset, pivot.center);
+      return session ? recordCapturePlanEdit(p, updateTransformSession(session, values).draft) : p;
+    }, false, "rotation" in values ? "旋转采集建筑" : "缩放采集建筑");
   }
   function updateTransform(values: Record<string, unknown>) {
     const session = transformSessionRef.current;
@@ -523,6 +535,8 @@ function useEditorState() {
     loadSession,
     reconstruction: placedReconstruction,
     setBuildingOffset,
+    setBuildingShape,
+    buildingPartPivot,
     setReconstruction,
     newProject: () => loadSession({ history: startHistory(emptyProject(), "新建项目"), checkpoints: [] }),
     example: () => loadSession({ history: startHistory(exampleProject(), "打开示例"), checkpoints: [] }),

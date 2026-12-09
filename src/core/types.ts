@@ -1,5 +1,8 @@
 export type Vec3 = [number, number, number];
 export type PartOffsets = Record<string, Vec3>;
+/** Pivot in original GLB coordinates. Yaw (degrees) and scale use the app's Y-up axes. */
+export type PartTransform = { pivot: Vec3; rotation: number; scale: Vec3 };
+export type PartTransforms = Record<string, PartTransform>;
 export type ModelKind = "box" | "cylinder" | "building";
 export type Model = {
   id: string;
@@ -56,12 +59,14 @@ export type Project = {
   buildingOffset?: Vec3;
   /** Per-node translations in app axes, keyed by the capture asset identities and GLB node name. */
   buildingPartOffsets?: PartOffsets;
+  buildingPartTransforms?: PartTransforms;
   /** Surface coverage reported in a v2 route file, including local full-planner output. */
   reportedCoverage?: RouteCoverage;
   /** Local planner inputs, or an edit made since the route was calculated/imported. */
   capturePlan?: "edited" | {
     proxySha256: string; upAxis: "y" | "z"; offset: Vec3;
     partOffsets?: PartOffsets;
+    partTransforms?: PartTransforms;
     coverageGoal?: number; demoLimits?: boolean; edited?: boolean;
     flights?: { start: Vec3; goal: Vec3 }[];
     fixedCheck?: "pending" | { overall: number; effective: number; targetMet: boolean };
