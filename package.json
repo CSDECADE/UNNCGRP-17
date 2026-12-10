@@ -14,6 +14,7 @@
     "test": "node scripts/test.mjs",
     "build:colmap-runtime": "node scripts/build-colmap-runtime.mjs",
     "dist": "npm run build && electron-builder",
+    "dist:win": "npm run build && electron-builder --win --x64 -c.electronDist=build/electron-win",
     "dist:dir": "npm run build && electron-builder --dir"
   },
   "dependencies": {
@@ -59,10 +60,6 @@
     ],
     "extraResources": [
       {
-        "from": "build/colmap-runtime",
-        "to": "colmap-runtime"
-      },
-      {
         "from": "tools/colmap",
         "to": "colmap",
         "filter": [
@@ -74,11 +71,23 @@
       "target": [
         "AppImage"
       ],
+      "extraResources": [
+        {
+          "from": "build/colmap-runtime",
+          "to": "colmap-runtime"
+        }
+      ],
       "category": "Graphics"
     },
     "win": {
       "target": [
         "nsis"
+      ],
+      "extraResources": [
+        {
+          "from": "build/colmap-runtime-win",
+          "to": "colmap-runtime"
+        }
       ]
     },
     "nsis": {

@@ -5,6 +5,9 @@ const { execFile, spawn } = require("node:child_process");
 const { promisify } = require("node:util");
 const run = promisify(execFile);
 const JOB_TIMEOUT_MS = 10 * 60_000;
+// Feature extraction runs on the CPU: full-size photos on a laptop take far longer than planning.
+const RECONSTRUCT_TIMEOUT_MS = 60 * 60_000;
+const RUNTIME = process.platform === "win32" ? "../build/colmap-runtime-win" : "../build/colmap-runtime";
 
 function configured(name) {
   const value = process.env[name];
@@ -15,14 +18,14 @@ function configured(name) {
 // scripts/build-colmap-runtime.mjs (resources/colmap-runtime when packaged) and a jobs
 // folder in the user's profile. See docs/colmap-runtime.md.
 let defaults = {
-  runtime: path.join(__dirname, "../build/colmap-runtime"),
+  runtime: path.join(__dirname, RUNTIME),
   scripts: path.join(__dirname, "../tools/colmap"),
   jobs: null,
 };
 
 function configure({ packaged, resources, userData }) {
   defaults = {
-    runtime: packaged ? path.join(resources, "colmap-runtime") : path.join(__dirname, "../build/colmap-runtime"),
+    runtime: packaged ? path.join(resources, "colmap-runtime") : path.join(__dirname, RUNTIME),
     scripts: packaged ? path.join(resources, "colmap") : path.join(__dirname, "../tools/colmap"),
     jobs: userData ? path.join(userData, "capture-jobs") : null,
   };
@@ -60,7 +63,7 @@ function capabilities() {
 
 async function runJob(executable, args, env) {
   try {
-    await run(executable, args, { timeout: JOB_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, ...(env ? { env } : {}) });
+    await run(executable, args, { timeout: JOB_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, windowsHide: true, ...(env ? { env } : {}) });
   } catch (error) {
     console.error("Capture job failed:", error.stderr || error.message);
     if (error.killed) return { error: "计算超时。请缩小场景或减少照片后重试。" };
@@ -107,14 +110,14 @@ function runStreamingJob(executable, args, env, onProgress) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(executable, args, { env: env ?? process.env, stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(executable, args, { env: env ?? process.env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     } catch (error) {
       console.error("Capture job failed:", error.message);
       resolve({ error: "本机计算程序无法启动，请检查安装路径和执行权限。" });
       return;
     }
     let pending = "", stderr = "", timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; child.kill(); }, JOB_TIMEOUT_MS);
+    const timer = setTimeout(() => { timedOut = true; child.kill(); }, RECONSTRUCT_TIMEOUT_MS);
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
       pending += chunk;
