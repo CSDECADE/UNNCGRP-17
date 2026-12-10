@@ -8,6 +8,7 @@
   "scripts": {
     "build": "node node_modules/typescript/bin/tsc --noEmit && node scripts/build.mjs",
     "dev": "npm run build && node scripts/desktop.mjs",
+    "demo:live": "npm run build && electron tools/live-demo/main.cjs",
     "dev:web": "node node_modules/vite/bin/vite.js --host 127.0.0.1",
     "check": "node node_modules/typescript/bin/tsc --noEmit",
     "test": "node scripts/test.mjs",
