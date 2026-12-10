@@ -48,7 +48,10 @@ export type SceneBackground = {
     height: number;
   };
 };
-export type RouteCoverage = { overall: number; effective: number; targetMet?: boolean };
+export type RouteCoverage = {
+  overall: number; effective: number; targetMet?: boolean;
+  multiView?: { ratio: number; minAngleDeg: number };
+};
 export type Project = {
   version: 1;
   name: string;
@@ -71,7 +74,7 @@ export type Project = {
     partTransforms?: PartTransforms;
     coverageGoal?: number; demoLimits?: boolean; edited?: boolean;
     flights?: { start: Vec3; goal: Vec3 }[];
-    fixedCheck?: "pending" | { overall: number; effective: number; targetMet: boolean };
+    fixedCheck?: "pending" | (RouteCoverage & { targetMet: boolean });
   };
 };
 export type Selection = {

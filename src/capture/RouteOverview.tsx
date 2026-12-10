@@ -38,6 +38,10 @@ export function RouteOverview({ planning, checking, error }: { planning: boolean
       <dl className="coverage-ratios">
         <div><dt>整体覆盖率</dt><dd>{report ? coveragePercent(report.overall) : "—"}</dd></div>
         <div><dt>有效覆盖率</dt><dd>{report ? coveragePercent(report.effective) : "—"}</dd></div>
+        <div className="multi-view-coverage">
+          <dt>多视角覆盖率{report?.multiView && <small> · ≥{report.multiView.minAngleDeg}°</small>}</dt>
+          <dd>{report?.multiView ? coveragePercent(report.multiView.ratio) : "—"}</dd>
+        </div>
       </dl>
       <dl className="overview-details">
         <div><dt>{project.drones.length === 2 ? "双机完成时间" : "任务完成时间"}</dt>

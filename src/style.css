@@ -826,6 +826,8 @@ select {
 }
 .route-overview dt, .route-overview p { font-size: 10px; color: #b8c0c0; }
 .coverage-ratios dd { margin: 2px 0 0; color: #91dfd7; font-size: 17px; font-variant-numeric: tabular-nums; }
+.multi-view-coverage { grid-column: 1 / -1; display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.multi-view-coverage small { font-size: inherit; white-space: nowrap; }
 .overview-details { margin: 0 10px 7px; border-top: 1px solid #414849; padding-top: 5px; }
 .overview-details > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .overview-details dt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -1261,6 +1261,7 @@ static Path postprocess_run(Scene *sc, Params *p, Path *raw) {
 #define COV_LS_MERGE          40
 #define COV_EST_DETOUR        1.6
 #define COV_RAY_EPS           0.05
+#define COV_MULTI_VIEW_ANGLE_DEG 15.0
 
 
 
@@ -1295,7 +1296,7 @@ typedef struct {
 typedef struct {
     int    enabled, fixedShots, targetMet;
     int    sampleCount, effectiveSampleCount, effectiveCoveredSamples;
-    int    unionCovered, required, unreachable, overlap;
+    int    unionCovered, required, unreachable, overlap, multiViewCovered;
     int    droneCovered[MAX_DRONES];
     double ratio, effectiveRatio;
     double fovDeg, maxRange, sampleStep, incidenceDeg;
@@ -2104,6 +2105,33 @@ static int union_stats(CovWork *w, const Sol *s, unsigned char *cnt,
         for (int k = 0; k < ND; k++) droneCovered[k] = dc[k];
     if (overlap) *overlap = ov;
     return uni;
+}
+
+/* Final-route diagnostic. Compare rays at the sample, including shots from the same aircraft. */
+static int sample_has_multiple_views(const CovWork *w, const Sol *route, int si,
+                                     double cosAngle, double cosHalfAngle) {
+    Vec3 directions[MAX_DRONES * COV_MAX_SHOTS];
+    int count = 0;
+    double minDot = 1.0;
+    for (int k = 0; k < ND; k++) {
+        for (int i = 0; i < route->k[k]; i++) {
+            const View *shot = &w->v[route->a[k][i]];
+            if (!shot->cover[si]) continue;
+            const Vec3 direction = v_normalize(v_sub(shot->p, w->s[si].p));
+            if (count > 0) {
+                double dot = v_dot(directions[0], direction);
+                if (dot <= cosAngle + 1e-12) return 1;
+                minDot = fmin(minDot, dot);
+            }
+            directions[count++] = direction;
+        }
+    }
+    // Rays strictly within half the threshold of the first ray cannot qualify as a pair.
+    if (minDot > cosHalfAngle + 1e-12) return 0;
+    for (int i = 1; i < count; i++)
+        for (int j = 1; j < i; j++)
+            if (v_dot(directions[i], directions[j]) <= cosAngle + 1e-12) return 1;
+    return 0;
 }
 
 static int coverage_flags_ok(CovWork *w, const unsigned char *covered) {
@@ -2918,8 +2946,14 @@ assemble_paths:
         out->sampleCount = w.ns;
         out->effectiveSampleCount = w.effective;
         out->effectiveCoveredSamples = 0;
-        for (int si = 0; si < w.ns; si++)
+        const double angle = COV_MULTI_VIEW_ANGLE_DEG * M_PI / 180.0;
+        const double cosAngle = cos(angle), cosHalfAngle = cos(angle / 2);
+        out->multiViewCovered = 0;
+        for (int si = 0; si < w.ns; si++) {
             if (w.cCount[si] > 0 && cnt[si]) out->effectiveCoveredSamples++;
+            if (cnt[si] && sample_has_multiple_views(&w, &best, si, cosAngle, cosHalfAngle))
+                out->multiViewCovered++;
+        }
         out->unionCovered = uni;
         out->required = w.required;
         out->unreachable = w.unreachable;
@@ -3114,6 +3148,9 @@ static int write_outputN(Params *p, Vec3 starts[MAX_DRONES], Vec3 goals[MAX_DRON
             cov->flightTimeSum, cov->shotTimeSum, cov->makespan, minClearAll, planMs,
             activeDrones, ND - activeDrones);
     fprintf(f, "  \"coverage\": { \"targetMet\": %s, ", cov->targetMet ? "true" : "false");
+    fprintf(f, "\"multiViewMinAngleDeg\": %.1f, \"multiViewCoveredSamples\": %d, \"multiViewCoverageRatio\": %.8f, ",
+            COV_MULTI_VIEW_ANGLE_DEG, cov->multiViewCovered,
+            cov->sampleCount ? (double)cov->multiViewCovered / cov->sampleCount : 0.0);
     fprintf(f, "\"requiredRatio\": %.4f, \"achievedRatio\": %.4f, "
                "\"effectiveRequiredRatio\": %.4f, \"effectiveCoverageRatio\": %.4f, "
                "\"sampleCount\": %d, \"effectiveSampleCount\": %d, "

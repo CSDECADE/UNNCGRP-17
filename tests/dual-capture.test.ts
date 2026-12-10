@@ -38,6 +38,12 @@ test("coverage overlay uses reported ratios, including zero, and suppresses miss
   const imported = applyNuavCaptureRoute(emptyProject(), raw, plannerWorld);
   const expected = { overall: 0, effective: 0.25, targetMet: false };
   assert.deepEqual(routeCoverage(imported, "unverified"), expected);
+  const withMetric = applyNuavCaptureRoute(emptyProject(), { ...raw, coverage: {
+    ...raw.coverage, multiViewCoverageRatio: 0, multiViewMinAngleDeg: 15 } }, plannerWorld);
+  const saved = await packSession({ history: startHistory(withMetric), checkpoints: [] }, { generator: { name: "test", version: "1" } });
+  const reopened = (await unpackSession(saved)).session.history.present.project;
+  assert.deepEqual(routeCoverage(reopened, "unverified"), { ...expected, multiView: { ratio: 0, minAngleDeg: 15 } });
+  assert.equal(routeCoverage(reopened, "edited"), undefined);
   const bytes = await packSession({ history: startHistory(imported), checkpoints: [] }, { generator: { name: "test", version: "1" } });
   const restored = (await unpackSession(bytes)).session.history.present.project;
   assert.deepEqual(routeCoverage(restored, "computed"), expected);
@@ -46,7 +52,7 @@ test("coverage overlay uses reported ratios, including zero, and suppresses miss
   const replaced = applyNuavCaptureRoute(restored, plan, plannerWorld);
   assert.equal(routeCoverage(replaced, "unverified"), undefined);
   assert.equal(applyRoute(restored, [restored.viewpoints[0]]).reportedCoverage, undefined);
-  const fixed = { overall: 0.63, effective: 1, targetMet: true };
+  const fixed = { overall: 0.63, effective: 1, multiView: { ratio: 0.31, minAngleDeg: 15 }, targetMet: true };
   assert.deepEqual(routeCoverage({ ...restored, capturePlan: {
     proxySha256: "a".repeat(64), ...plannerWorld, fixedCheck: fixed } }, "computed"), fixed);
 });

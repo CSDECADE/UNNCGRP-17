@@ -309,7 +309,7 @@ export function CapturePanel({ hidden, viewport, hasCloud, sparsePanel, onCloud 
           <p role="status" className={`capture-plan-status ${e.capturePlanStatus}`}>
             {fixed.checking ? "正在按当前拍摄点重新计算航线…" :
               fixed.error ? <>固定拍摄点重算失败：{fixed.error} <button className="link-button" onClick={fixed.retry}>重试</button></> :
-              e.capturePlanStatus === "computed" && checked ? `固定拍摄点航线已重算。整体覆盖率 ${coveragePercent(checked.overall)}，有效覆盖率 ${coveragePercent(checked.effective)}。${checked.targetMet ? "" : "未达到分栋覆盖目标。"}` :
+              e.capturePlanStatus === "computed" && checked ? `固定拍摄点航线已重算。整体覆盖率 ${coveragePercent(checked.overall)}，有效覆盖率 ${coveragePercent(checked.effective)}${checked.multiView ? `，多视角覆盖率 ${coveragePercent(checked.multiView.ratio)}` : ""}。${checked.targetMet ? "" : "未达到分栋覆盖目标。"}` :
               e.capturePlanStatus === "computed" ? "当前航线由规划器计算生成。" :
               e.capturePlanStatus === "edited" ? "航线已手动修改，尚未重新校验。" :
               e.capturePlanStatus === "scene-changed" ? "规划白模或放置方式已更改，航线尚未重新校验。" :

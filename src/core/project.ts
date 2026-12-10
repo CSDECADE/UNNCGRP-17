@@ -202,9 +202,14 @@ export function validateProject(input: unknown): Project {
     ? (p.source as Project["source"])
     : fail("方案来源无效");
   const project: Project = { version: 1, name: str(p.name), models, drones, viewpoints, source };
+  function coverageRatios(report: Record<string, unknown>) {
+    const multi = report.multiView === undefined ? undefined : record(report.multiView);
+    return { overall: finite(report.overall, 0, 1), effective: finite(report.effective, 0, 1),
+      ...(multi && { multiView: { ratio: finite(multi.ratio, 0, 1), minAngleDeg: finite(multi.minAngleDeg, Number.MIN_VALUE, 180) } }) };
+  }
   if (p.reportedCoverage !== undefined) {
     const report = record(p.reportedCoverage);
-    project.reportedCoverage = { overall: finite(report.overall, 0, 1), effective: finite(report.effective, 0, 1),
+    project.reportedCoverage = { ...coverageRatios(report),
       ...(report.targetMet !== undefined && { targetMet: bool(report.targetMet) }) };
   }
   function partOffsets(value: unknown) {
@@ -237,7 +242,7 @@ export function validateProject(input: unknown): Project {
     if (plan.fixedCheck === "pending") saved.fixedCheck = "pending";
     else if (plan.fixedCheck !== undefined) {
       const check = record(plan.fixedCheck);
-      saved.fixedCheck = { overall: finite(check.overall, 0, 1), effective: finite(check.effective, 0, 1), targetMet: bool(check.targetMet) };
+      saved.fixedCheck = { ...coverageRatios(check), targetMet: bool(check.targetMet) };
     }
   }
   if (p.buildingOffset !== undefined) project.buildingOffset = vec(p.buildingOffset);

@@ -44,6 +44,9 @@ test("desktop bridge runs the fixed native planner with independent endpoints an
     assert.ok(raw.metrics.minClearance_m >= raw.params.clearance);
     assert.equal(raw.coverage.sampleCount, 595);
     assert.equal(raw.coverage.unionCoveredSamples, 595);
+    assert.equal(raw.coverage.multiViewMinAngleDeg, 15);
+    assert.ok(raw.coverage.multiViewCoveredSamples > 0 && raw.coverage.multiViewCoveredSamples <= raw.coverage.unionCoveredSamples);
+    assert.ok(Math.abs(raw.coverage.multiViewCoverageRatio - raw.coverage.multiViewCoveredSamples / 595) < 1e-8);
     for (const building of raw.coverage.buildings) assert.equal(building.coveredSamples, building.sampleCount);
     for (const drone of raw.drones) {
       for (const { axis } of drone.shots) {
@@ -53,6 +56,7 @@ test("desktop bridge runs the fixed native planner with independent endpoints an
     }
   });
   const scene = applyNuavCaptureRoute(emptyProject(), raw, plannerWorld, flights);
+  assert.deepEqual(scene.reportedCoverage?.multiView, { ratio: raw.coverage.multiViewCoverageRatio, minAngleDeg: 15 });
   const duration = timing(scene).duration;
   assert.ok(Math.abs(duration - raw.metrics.makespan_s) < 0.02);
   const { frames } = captureFrames(scene);
@@ -99,6 +103,10 @@ test("desktop bridge runs the fixed native planner with independent endpoints an
     assert.notEqual(checked.viewpoints[1].time, scene.viewpoints[1].time);
     assert.ok(Math.abs(timing(checked).duration - raw.metrics.makespan_s) < 0.02);
     assert.deepEqual(validateProject(JSON.parse(JSON.stringify(checked))), checked);
+    assert.deepEqual(typeof checked.capturePlan === "object" && checked.capturePlan.fixedCheck, {
+      overall: raw.coverage.achievedRatio, effective: raw.coverage.effectiveCoverageRatio, targetMet: raw.coverage.targetMet,
+      multiView: { ratio: raw.coverage.multiViewCoverageRatio, minAngleDeg: 15 },
+    });
     assert.equal(raw.coverage.targetMet, raw.coverage.buildings.every((b: { effectiveCoveredSamples: number; requiredSamples: number }) =>
       b.effectiveCoveredSamples >= b.requiredSamples));
     const wrong = structuredClone(raw);
@@ -117,6 +125,22 @@ test("desktop bridge runs the fixed native planner with independent endpoints an
     invalid[0][1].position = [0, -20, 8]; // Inside Building_A.
     assert.match((await resultFor(invalid)).error, /1 号机第 2 个拍摄点.*净空/);
   });
+  await t.test("multi-view coverage depends on separation at each sample, independently of aircraft and shot order", async () => {
+    const shot = (x: number) => ({ position: [-4 + x, -46, 8], target: [-4, -28, 8], fov: 70 });
+    const left = shot(-2.6), middle = shot(0), right = shot(2.6);
+    const count = async (fixedShots: ReturnType<typeof shot>[][]) => {
+      const response = await workflow.plan({ obj, coverage: 1, fixedShots,
+        flights: fixedShots.map(() => ({ start: [-30, -46, 8], goal: [18, -46, 8] })) });
+      assert.ok(response.text, response.error);
+      const coverage = JSON.parse(response.text).coverage;
+      assert.equal(coverage.sampleCount, 595);
+      return coverage.multiViewCoveredSamples;
+    };
+    assert.equal(await count([[middle], [middle]]), 0);
+    assert.equal(await count([[middle, left]]), 0);
+    assert.equal(await count([[middle, left, right]]), 20); // Only the two outermost shots span 15°.
+    assert.equal(await count([[right], [left]]), 20);
+  });
   await t.test("removing all shots keeps both endpoint routes and reports zero coverage", async () => {
     const empty = queueFixedShotCheck(scene, { ...scene, viewpoints: [] }, setup);
     const req = fixedShotRequest(empty);
@@ -126,6 +150,7 @@ test("desktop bridge runs the fixed native planner with independent endpoints an
     const checked = applyFixedShotResult(empty, raw, req.flights);
     assert.equal(checked.viewpoints.length, 0);
     assert.equal(raw.coverage.achievedRatio, 0);
+    assert.equal(raw.coverage.multiViewCoverageRatio, 0);
     assert.equal(raw.coverage.targetMet, false);
   });
 });

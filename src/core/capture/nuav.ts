@@ -80,10 +80,12 @@ function samePosition(a: Vec3, b: Vec3) {
 
 function readCoverage(value: unknown): RouteCoverage | undefined {
   if (!value || typeof value !== "object") return undefined;
-  const { achievedRatio, effectiveCoverageRatio, targetMet } = value as Record<string, unknown>;
+  const { achievedRatio, effectiveCoverageRatio, targetMet, multiViewCoverageRatio, multiViewMinAngleDeg } = value as Record<string, unknown>;
   const ratio = (n: unknown): n is number => typeof n === "number" && n >= 0 && n <= 1;
   if (!ratio(achievedRatio) || !ratio(effectiveCoverageRatio)) return undefined;
   return { overall: achievedRatio, effective: effectiveCoverageRatio,
+    ...(ratio(multiViewCoverageRatio) && typeof multiViewMinAngleDeg === "number" && multiViewMinAngleDeg > 0 && multiViewMinAngleDeg <= 180 &&
+      { multiView: { ratio: multiViewCoverageRatio, minAngleDeg: multiViewMinAngleDeg } }),
     ...(typeof targetMet === "boolean" && { targetMet }) };
 }
 
