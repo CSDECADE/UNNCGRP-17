@@ -7,6 +7,8 @@ declare global {
   type ReconstructionProgress = {
     stage: "load" | "extract" | "match" | "map" | "done";
     total?: number;
+    /** Sent with "match": where feature matching runs. */
+    device?: "cuda" | "cpu";
     registered?: number;
     points3D?: number;
     /** The model so far as [x, y, z, r, g, b] rows in Aero coordinates; null until it can be aligned. */

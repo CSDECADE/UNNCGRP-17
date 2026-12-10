@@ -20,7 +20,7 @@ import pycolmap as colmap
 @contextmanager
 def capture_input(source):
     if source.is_dir():
-        yield json.loads((source / "capture.json").read_text()), lambda name, dst: copyfile(source / name, dst)
+        yield json.loads((source / "capture.json").read_text(encoding="utf-8")), lambda name, dst: copyfile(source / name, dst)
         return
     with ZipFile(source) as capture:
         manifests = [name for name in capture.namelist() if name == "capture.json" or name.endswith("/capture.json")]
@@ -158,6 +158,9 @@ def reconstruct(archive, output, device="auto", progress=False):
             print("@aero " + json.dumps({"stage": stage, **fields}, separators=(",", ":")), flush=True)
 
     report.enabled = progress
+    # COLMAP's own "auto" picks CUDA whenever it was built with it and then fails without a GPU.
+    if device == "auto":
+        device = "cuda" if colmap.has_cuda and colmap.get_num_cuda_devices() > 0 else "cpu"
     output.mkdir(parents=True)
     report("load")
     images, camera, priors = load_capture(archive, output)
@@ -175,7 +178,7 @@ def reconstruct(archive, output, device="auto", progress=False):
     report("extract", total=len(priors))
     colmap.extract_features(database, images, camera_mode=colmap.CameraMode.SINGLE,
                             reader_options=reader, extraction_options=extraction, device=getattr(colmap.Device, device))
-    report("match", total=len(priors))
+    report("match", total=len(priors), device="cpu" if device == "cpu" else "cuda")
     colmap.match_exhaustive(database, matching_options=colmap.FeatureMatchingOptions(guided_matching=True, num_threads=4),
                             device=getattr(colmap.Device, device))
     options = colmap.IncrementalPipelineOptions()
