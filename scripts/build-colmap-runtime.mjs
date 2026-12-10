@@ -104,8 +104,9 @@ function trimLinux() {
       if (f === path.basename(rel) || f.startsWith(`${path.basename(rel)}.`)) rmSync(path.join(path.dirname(path.join(py, rel)), f), { recursive: true, force: true });
     }
   }
+  // setuptools also leaves a .pth that imports _distutils_hack; without it Python prints an error on start.
   for (const f of readdirSync(path.join(py, "site-packages"))) {
-    if (/^(pip|setuptools|wheel|_distutils_hack)([-.]|$)/.test(f)) rmSync(path.join(py, "site-packages", f), { recursive: true, force: true });
+    if (/^(pip|setuptools|wheel|_distutils_hack|distutils-precedence\.pth)([-.]|$)/.test(f)) rmSync(path.join(py, "site-packages", f), { recursive: true, force: true });
   }
   for (const f of readdirSync(path.join(target, "bin"))) {
     if (!/^(python3(\.\d+)?|colmap)$/.test(f)) rmSync(path.join(target, "bin", f), { recursive: true, force: true });
