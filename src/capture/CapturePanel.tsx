@@ -56,7 +56,7 @@ const STAGE_LABEL: Record<ReconstructionProgress["stage"], string> = {
 function mappingStatus(p: ReconstructionProgress) {
   if (p.stage !== "map" || p.registered === undefined) return STAGE_LABEL[p.stage];
   const base = `正在建图 · 已注册 ${p.registered} / ${p.total} 张 · ${p.points3D ?? 0} 个点`;
-  return p.cloud ? base : `${base} · 注册 4 张后显示点云`;
+  return p.cloud ? base : `${base} · 对齐后显示点云`;
 }
 
 export function CapturePanel({ hidden, hasCloud, sparsePanel, onCloud, onLiveCloud }: {
