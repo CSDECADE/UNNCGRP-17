@@ -7,7 +7,6 @@ position priors once enough photos are registered (see docs/live-reconstruction.
 import argparse
 import json
 import math
-import sys
 import time
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
@@ -59,9 +58,33 @@ LIVE_POINTS = 20_000
 LIVE_INTERVAL_S = 0.5
 
 
-def aero_points(xyz, rgb):
+def aero_points(xyz, rgb, digits=6):
     """COLMAP ENU metres -> Aero y-up rows [x, y, z, r, g, b]."""
-    return [[round(float(e), 3), round(float(u), 3), round(float(-n), 3), *map(int, c)] for (e, n, u), c in zip(xyz, rgb)]
+    return [[round(float(e), digits), round(float(u), digits), round(float(-n), digits), *map(int, c)]
+            for (e, n, u), c in zip(xyz, rgb)]
+
+
+class PhotoColours:
+    """Photo colour at every keypoint. Each photo is read once, when a live point first needs it."""
+
+    def __init__(self, images):
+        self.images = images
+        self.sampled = {}
+
+    def of(self, image):
+        colours = self.sampled.get(image.image_id)
+        if colours is None:
+            pixels = colmap.Bitmap.read(self.images / image.name, as_rgb=True).to_array()
+            xy = np.array([p.xy for p in image.points2D]).astype(int)
+            height, width = pixels.shape[:2]
+            colours = pixels[xy[:, 1].clip(0, height - 1), xy[:, 0].clip(0, width - 1)]
+            self.sampled[image.image_id] = colours
+        return colours
+
+    def point(self, model, point):
+        """Colour from the first photo that sees the point; the final cloud averages all of them."""
+        seen = point.track.elements[0]
+        return self.of(model.images[seen.image_id])[seen.point2D_idx]
 
 
 def align(model, priors):
@@ -77,17 +100,17 @@ def align(model, priors):
     return alignment, names
 
 
-def live_cloud(model, priors):
+def live_cloud(model, priors, colours):
     """The model so far as Aero rows, or None while it cannot be aligned to the priors yet."""
     alignment, _ = align(model, priors)
     if alignment is None or model.num_points3D() == 0:
         return None
-    xyz = np.array([p.xyz for p in model.points3D.values()], dtype=float)
-    if len(xyz) > LIVE_POINTS:
-        xyz = xyz[np.random.default_rng(0).choice(len(xyz), LIVE_POINTS, replace=False)]
-    xyz = xyz @ np.asarray(alignment.matrix())[:, :3].T + np.asarray(alignment.matrix())[:, 3]
-    # Colours are only extracted from the photos at the end; live points use one tint.
-    return aero_points(xyz, [(120, 200, 255)] * len(xyz))
+    points = list(model.points3D.values())
+    if len(points) > LIVE_POINTS:
+        points = [points[i] for i in np.random.default_rng(0).choice(len(points), LIVE_POINTS, replace=False)]
+    matrix = np.asarray(alignment.matrix())
+    xyz = np.array([p.xyz for p in points]) @ matrix[:, :3].T + matrix[:, 3]
+    return aero_points(xyz, [colours.point(model, p) for p in points], digits=3)
 
 
 def incremental_mapping(database, images, sparse, options, priors, report):
@@ -95,6 +118,7 @@ def incremental_mapping(database, images, sparse, options, priors, report):
     options.image_path = str(images)
     manager = colmap.ReconstructionManager()
     pipeline = colmap.IncrementalPipeline(options, colmap.Database.open(database), manager)
+    colours = PhotoColours(images)
     last = [0.0]
 
     def registered(final=False):
@@ -106,12 +130,13 @@ def incremental_mapping(database, images, sparse, options, priors, report):
             return
         last[0] = now
         report("map", total=len(priors), registered=model.num_reg_images(), points3D=model.num_points3D(),
-               cloud=live_cloud(model, priors))
+               cloud=live_cloud(model, priors, colours))
 
-    for event in (colmap.IncrementalPipelineCallback.INITIAL_IMAGE_PAIR_REG_CALLBACK,
-                  colmap.IncrementalPipelineCallback.NEXT_IMAGE_REG_CALLBACK):
-        pipeline.add_callback(event, registered)
-    pipeline.add_callback(colmap.IncrementalPipelineCallback.LAST_IMAGE_REG_CALLBACK, lambda: registered(True))
+    if report.enabled:
+        events = colmap.IncrementalPipelineCallback
+        pipeline.add_callback(events.INITIAL_IMAGE_PAIR_REG_CALLBACK, registered)
+        pipeline.add_callback(events.NEXT_IMAGE_REG_CALLBACK, registered)
+        pipeline.add_callback(events.LAST_IMAGE_REG_CALLBACK, lambda: registered(True))
     pipeline.run()
     models = {}
     for i in range(manager.size()):
@@ -132,6 +157,7 @@ def reconstruct(archive, output, device="auto", progress=False):
         if progress:
             print("@aero " + json.dumps({"stage": stage, **fields}, separators=(",", ":")), flush=True)
 
+    report.enabled = progress
     output.mkdir(parents=True)
     report("load")
     images, camera, priors = load_capture(archive, output)
