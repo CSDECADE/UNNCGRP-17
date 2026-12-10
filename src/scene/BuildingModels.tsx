@@ -7,7 +7,10 @@ import type { BuildingFrame, MeshAsset } from "../core/reconstruction";
 import { instantiate, loadGlb } from "./meshLoader";
 import { useSceneInput } from "./sceneInput";
 
-function useInstance(asset: MeshAsset | undefined, frame: BuildingFrame, style: "reference" | "proxy") {
+/** "ghost": a point cloud is on the canvas, so the white model is translucent and the reference hidden. */
+export type BuildingMode = "scene" | "reference" | "ghost";
+
+function useInstance(asset: MeshAsset | undefined, frame: BuildingFrame, style: "reference" | "proxy" | "ghost") {
   const [group, setGroup] = useState<Group | null>(null);
   const { upAxis, offset } = frame;
   useEffect(() => {
@@ -23,11 +26,11 @@ function useInstance(asset: MeshAsset | undefined, frame: BuildingFrame, style: 
   return group;
 }
 
-export function BuildingModels({ mode = "scene" }: { mode?: "scene" | "reference" | "hidden" }) {
+export function BuildingModels({ mode = "scene" }: { mode?: BuildingMode }) {
   const e = useEditor(), input = useSceneInput();
   const r = e.reconstruction;
   const frame = r?.frame ?? { upAxis: "y", offset: [0, 0, 0] };
-  const proxy = useInstance(mode === "scene" ? r?.proxy : undefined, frame, "proxy");
+  const proxy = useInstance(mode === "reference" ? undefined : r?.proxy, frame, mode === "ghost" ? "ghost" : "proxy");
   const showReference = mode === "reference" || (mode === "scene" && (!r?.proxy || r.showReference));
   const reference = useInstance(showReference ? r?.reference : undefined, frame, "reference");
   // Same picking rules as built-in models: add points above the surface or aim the camera at it.

@@ -33,6 +33,7 @@ import {
   PerspectiveCamera as PreviewCamera,
   type Sprite,
   type Object3D,
+  type Material,
   type Mesh,
 } from "three";
 import type { OrbitControls as OrbitImpl } from "three-stdlib";
@@ -46,7 +47,8 @@ import { SceneBackground } from "./scene/SceneBackground";
 import { fitBackground } from "./scene/backgroundTexture";
 import type { SparseCloud } from "./core/capture/sparseCloud";
 import { SparsePoints } from "./scene/SparsePoints";
-import { BuildingModels } from "./scene/BuildingModels";
+import { BuildingModels, type BuildingMode } from "./scene/BuildingModels";
+import { GHOST } from "./scene/meshLoader";
 
 function Label({
   text,
@@ -106,18 +108,23 @@ function Label({
   );
 }
 
-function Asset({ kind }: { kind: "building" | "drone" }) {
+function Asset({ kind, ghost = false }: { kind: "building" | "drone"; ghost?: boolean }) {
   const { scene } = useGLTF(`/models/${kind}.glb`);
   const instance = useMemo(() => {
     const g = scene.clone(true);
     g.traverse((o) => {
       if ("isMesh" in o) {
-        (o as Mesh).castShadow = true;
-        (o as Mesh).receiveShadow = true;
+        const mesh = o as Mesh;
+        mesh.castShadow = !ghost;
+        mesh.receiveShadow = !ghost;
+        if (ghost) {
+          const fade = (m: Material) => Object.assign(m.clone(), GHOST);
+          mesh.material = Array.isArray(mesh.material) ? mesh.material.map(fade) : fade(mesh.material);
+        }
       }
     });
     return g;
-  }, [scene]);
+  }, [scene, ghost]);
   return <primitive object={instance} dispose={null} />;
 }
 function Transformable({
@@ -175,7 +182,7 @@ function Transformable({
     </>
   );
 }
-function ModelObject({ model: m }: { model: Model }) {
+function ModelObject({ model: m, ghost }: { model: Model; ghost: boolean }) {
   const e = useEditor(),
     selected = e.selection?.id === m.id;
   if (!m.visible) return null;
@@ -189,7 +196,7 @@ function ModelObject({ model: m }: { model: Model }) {
     >
       {m.kind === "building" ? (
         <group scale={[m.size[0] / 24, m.size[1] / 18, m.size[2] / 14]}>
-          <Asset kind="building" />
+          <Asset kind="building" ghost={ghost} />
         </group>
       ) : (
         <mesh
@@ -197,8 +204,8 @@ function ModelObject({ model: m }: { model: Model }) {
           scale={
             m.kind === "cylinder" ? [1, 1, m.size[2] / m.size[0]] : [1, 1, 1]
           }
-          castShadow
-          receiveShadow
+          castShadow={!ghost}
+          receiveShadow={!ghost}
         >
           {m.kind === "cylinder" ? (
             <cylinderGeometry
@@ -207,7 +214,7 @@ function ModelObject({ model: m }: { model: Model }) {
           ) : (
             <boxGeometry args={m.size} />
           )}
-          <meshStandardMaterial color={m.color} roughness={0.8} />
+          <meshStandardMaterial key={ghost ? "ghost" : "solid"} color={m.color} roughness={0.8} {...(ghost ? GHOST : {})} />
         </mesh>
       )}
       {selected && (
@@ -477,7 +484,7 @@ function CameraRig() {
     />
   );
 }
-function World({ buildingMode }: { buildingMode?: "scene" | "reference" | "hidden" }) {
+function World({ buildingMode }: { buildingMode?: BuildingMode }) {
   const e = useEditor(), input = useSceneInput();
   return (
     <>
@@ -541,7 +548,7 @@ function World({ buildingMode }: { buildingMode?: "scene" | "reference" | "hidde
       />
       <Suspense fallback={null}>
         {e.project.models.map((m) => (
-          <ModelObject key={m.id} model={m} />
+          <ModelObject key={m.id} model={m} ghost={buildingMode === "ghost"} />
         ))}
         {e.project.drones.map((d) => (
           <DroneObject key={d.id} drone={d} />
@@ -641,7 +648,7 @@ class CanvasBoundary extends Component<
     );
   }
 }
-export function Scene({ Controls = Fragment, sparseCloud, buildingMode }: { Controls?: ComponentType<{ children: ReactNode }>; sparseCloud?: SparseCloud | null; buildingMode?: "scene" | "reference" | "hidden" }) {
+export function Scene({ Controls = Fragment, sparseCloud, buildingMode }: { Controls?: ComponentType<{ children: ReactNode }>; sparseCloud?: SparseCloud | null; buildingMode?: BuildingMode }) {
   const { active } = useProgress();
   const e = useEditor();
   const currentTool = useRef(e.tool);

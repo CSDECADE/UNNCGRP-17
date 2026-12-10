@@ -28,6 +28,9 @@ export function loadGlb(asset: MeshAsset): Promise<GLTF> {
   return pending;
 }
 
+/** See-through white model, so a point cloud inside and behind it stays visible. */
+export const GHOST = { transparent: true, opacity: 0.2, depthWrite: false } as const;
+
 /** Rotation that maps the model's up axis onto the app's +Y. */
 export function frameMatrix(frame: BuildingFrame): Matrix4 {
   const m = frame.upAxis === "z" ? new Matrix4().makeRotationX(-Math.PI / 2) : new Matrix4();
@@ -41,9 +44,9 @@ export function modelBounds(gltf: GLTF): { min: [number, number, number]; max: [
 
 /**
  * Clone for display or capture. Photogrammetry textures already contain the lighting, so the
- * reference is drawn unlit; the proxy gets a uniform light-grey lit material.
+ * reference is drawn unlit; the proxy gets a uniform light-grey lit material ("ghost": translucent).
  */
-export function instantiate(gltf: GLTF, frame: BuildingFrame, style: "reference" | "proxy"): Group {
+export function instantiate(gltf: GLTF, frame: BuildingFrame, style: "reference" | "proxy" | "ghost"): Group {
   const root = new Group();
   root.matrixAutoUpdate = false;
   root.matrix.copy(frameMatrix(frame));
@@ -58,7 +61,7 @@ export function instantiate(gltf: GLTF, frame: BuildingFrame, style: "reference"
         const map = (m as MeshStandardMaterial).map ?? null;
         next = style === "reference"
           ? new MeshBasicMaterial({ map, color: map ? 0xffffff : (m as MeshStandardMaterial).color })
-          : new MeshStandardMaterial({ color: 0xdfe2e8, roughness: 0.9, metalness: 0 });
+          : new MeshStandardMaterial({ color: 0xdfe2e8, roughness: 0.9, metalness: 0, ...(style === "ghost" ? GHOST : {}) });
         converted.set(m, next);
       }
       return next;

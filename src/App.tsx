@@ -663,7 +663,7 @@ export function App() {
           }
           aria-label="三维工作区"
         >
-          <Scene Controls={manualControls?.EditorControls} sparseCloud={displayedCloud} buildingMode={!liveCloud && activeCloud === "reference" ? "reference" : displayedCloud ? "hidden" : "scene"} />
+          <Scene Controls={manualControls?.EditorControls} sparseCloud={displayedCloud} buildingMode={!liveCloud && activeCloud === "reference" ? "reference" : displayedCloud ? "ghost" : "scene"} />
           <div className="viewport-top-left">
             {!leftOpen && (
               <ToolButton
