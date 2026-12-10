@@ -22,7 +22,7 @@ conda-forge 环境，版本全部固定：
 
 ## 构建
 
-需要 micromamba、mamba 或 conda 之一（用 `MAMBA_EXE` 指定路径）。在要发布的平台上构建，只支持 linux-64 和 win-64：
+需要 micromamba、mamba 或 conda 之一（用 `MAMBA_EXE` 指定路径）。只支持 linux-64 和 win-64：
 
 ```sh
 npm run build:colmap-runtime
@@ -30,10 +30,19 @@ npm run dist        # 安装包：Linux AppImage / Windows NSIS，输出到 rele
 npm run dist:dir    # 只生成未打包的目录，便于检查
 ```
 
-- 运行时生成在 `build/colmap-runtime/`，下载的包缓存在 `build/conda-pkgs/`，两者都不进 Git。
+在 Linux 上打 Windows 安装包（需要 Wine 和一个显示，没有显示时用 `xvfb-run`）：
+
+```sh
+npm run build:colmap-runtime -- --platform win-64
+# 把 package.json 里 electron 版本对应的 electron-v<版本>-win32-x64.zip 放进 build/electron-win/
+npm run dist:win    # 输出 release/Aero Setup <版本>.exe
+```
+
+- 运行时生成在 `build/colmap-runtime/`（Linux）或 `build/colmap-runtime-win/`（Windows），下载的包缓存在 `build/conda-pkgs/`，两者都不进 Git。
 - 脚本会删去头文件、静态库、CMake / pkg-config 文件和 `conda-meta/`（里面有构建机的路径），然后运行自检：导入 PyCOLMAP，确认它带 CUDA。
 - conda-forge 的求解器会检查**构建机**的驱动（`__cuda`），驱动低于 12.9 时拒绝安装。运行时是给用户机器用的，所以脚本默认设置 `CONDA_OVERRIDE_CUDA=12.9`。
-- Linux 上还会按 `ldd` 只保留 Python、PyCOLMAP、NumPy 和 COLMAP 命令行实际链接的共享库，删掉 FFmpeg、OpenVINO、Faiss、Qt 插件、Mesa 驱动等用不到的部分：4.0 GB → 2.7 GB。其中 1.7 GB 是 cuBLAS / cuSPARSE / cuSOLVER，它们由 Ceres 的 CUDA 支持直接链接，删不掉。Windows 上暂时没有做这一步。
+- Linux 上还会按 `ldd` 只保留 Python、PyCOLMAP、NumPy 和 COLMAP 命令行实际链接的共享库，删掉 FFmpeg、OpenVINO、Faiss、Qt 插件、Mesa 驱动等用不到的部分：4.0 GB → 2.7 GB。其中 1.7 GB 是 cuBLAS / cuSPARSE / cuSOLVER，它们由 Ceres 的 CUDA 支持直接链接，删不掉。
+- Windows 上按 DLL 的导入表（含延迟加载和导出转发）做同样的精简：5.3 GB → 2.9 GB，安装包 1.5 GB。NSIS 安装包不能超过 2 GB，所以这一步不能省。MKL 的各 CPU 内核和 CUDA 的 JIT 库是运行时按名字加载的，在脚本里单独列出。
 - 运行时根目录的 `aero-runtime.json` 记录平台、PyCOLMAP 和 CUDA 运行库版本，以及全部包的名称、版本、构建号和许可证。
 - 没有构建运行时就打包也可以，只是安装包里没有 COLMAP，「生成点云」需要用户自己配置 Python。
 
@@ -41,13 +50,13 @@ npm run dist:dir    # 只生成未打包的目录，便于检查
 
 | 设置 | 未设置环境变量时的默认值 |
 | --- | --- |
-| `AERO_COLMAP_PYTHON` | 打包后：`resources/colmap-runtime` 里的 Python；开发时：`build/colmap-runtime` 里的 Python（如果已构建） |
+| `AERO_COLMAP_PYTHON` | 打包后：`resources/colmap-runtime` 里的 Python；开发时：`build/colmap-runtime`（Windows 为 `build/colmap-runtime-win`）里的 Python（如果已构建） |
 | `AERO_CAPTURE_JOBS` | 用户数据目录下的 `capture-jobs/` |
 
 - 设置了环境变量时以环境变量为准，原有的开发配置不受影响。
 - 使用自带运行时时，以 `python -s -E` 启动，忽略用户的 `PYTHONPATH` 和 site-packages，并把运行时的目录放在 `PATH` 最前面（Windows 上包括 `Library/bin`，CUDA 和 Qt 的 DLL 在那里）。
 - 打包后，`tools/colmap/*.py` 复制到 `resources/colmap/`：Python 读不了 `app.asar` 里的文件。
-- `reconstruct-sparse.py` 新增 `--device auto|cpu|cuda`，默认 `auto`：PyCOLMAP 带 CUDA 且有可用 GPU 时用 GPU，否则用 CPU。目前只有**特征匹配**在 GPU 上跑；特征提取开启了仿射形状估计和 DSP，COLMAP 只有 CPU 实现，会自动退回 CPU。
+- `reconstruct-sparse.py` 新增 `--device auto|cpu|cuda`，默认 `auto`：PyCOLMAP 带 CUDA 且有可用 GPU 时用 GPU，否则用 CPU（由脚本判断：COLMAP 自己的 `auto` 在没有 GPU 的机器上会报错）。匹配时界面显示「GPU」或「CPU」。目前只有**特征匹配**在 GPU 上跑；特征提取开启了仿射形状估计和 DSP，COLMAP 只有 CPU 实现，会自动退回 CPU。
 
 ## 实测（Tesla V100，驱动 560.35）
 
@@ -61,6 +70,6 @@ npm run dist:dir    # 只生成未打包的目录，便于检查
 
 ## 尚未覆盖
 
-- Windows 版运行时只按规则写了路径处理，还没在 Windows 真机上构建和测试。
+- Windows 安装包只在 Wine 里测试过（安装、启动、CPU 重建、中文路径和代码页 936）。Wine 里没有 CUDA，Windows 上的 GPU 匹配还要在真机上确认。
 - macOS 没有 CUDA，暂不提供运行时。
 - Linux 运行时精简后仍有 2.7 GB，目前直接放进安装包。以后如果嫌大，可以改成首次使用时下载，或者自己编译不带 Ceres CUDA 的 COLMAP（可省掉约 1.7 GB 的 CUDA 数学库）。

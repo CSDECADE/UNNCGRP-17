@@ -23,7 +23,7 @@
   - 不再调用 `pycolmap.incremental_mapping`，改为自己运行 `IncrementalPipeline`，在「初始像对注册」和「每注册一张照片」时回调，取当前最大的模型。
   - 每一行输出一个 JSON 对象，前缀为 `@aero `，形如 `{"stage":"map","total":32,"registered":11,"points3D":6374,"cloud":[[x,y,z,r,g,b],…]}`。`cloud` 使用 Aero 的 y 轴朝上坐标，未对齐时为 `null`。
   - 不加 `--progress` 时，输出和以前一样。
-- `desktop/capture-workflow.cjs`：重建改用 `spawn`，逐行读取 stdout，把 `@aero` 行传给 `onProgress`。超时（10 分钟）和错误提示不变。
+- `desktop/capture-workflow.cjs`：重建改用 `spawn`，逐行读取 stdout，把 `@aero` 行传给 `onProgress`。重建的超时为 60 分钟，错误提示不变。
 - `desktop/main.cjs` / `preload.cjs`：通过 `p15:capture-progress` 事件转发给窗口，渲染进程用 `p15Desktop.onCaptureProgress(cb)` 订阅。
 - `src/capture/CapturePanel.tsx` 显示阶段和进度，用 `liveSparseCloud()`（`src/core/capture/sparseCloud.ts`）校验点云并转换为 `SparseCloud`，交给 `App` 的 `liveCloud` 状态。画布优先显示 `liveCloud`。
 
