@@ -57,11 +57,13 @@ export function applyRoute(p: Project, shots: Shot[]): Project {
   return validateProject(
     clearTiming({
       ...p,
+      capturePlan: undefined,
+      reportedCoverage: undefined,
       drones,
       viewpoints: [
         ...p.viewpoints.filter((v) => v.droneId !== droneId),
         ...shots.map((s, i) => ({ id: uid(), droneId, name: `拍摄点 ${i + 1}`, position: s.position, target: s.target })),
       ],
-    }),
+    }, [droneId]),
   );
 }

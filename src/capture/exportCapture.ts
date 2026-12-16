@@ -6,10 +6,12 @@ import { UserInputError } from "../core/feedback";
 import type { ReconstructionSetup } from "../core/reconstruction";
 import type { Project } from "../core/types";
 import { writeZip, type ZipEntry } from "../core/aeproj/zip";
+import { loadGlb, plannerObj } from "../scene/meshLoader";
 import { createCaptureRenderer } from "../scene/captureRenderer";
+import { activePartOffsets, activePartTransforms } from "../core/capture/buildingPlacement";
 
 export type CaptureProgress = { done: number; total: number; stage: "prepare" | "render" | "finish" };
-type Sink = { write(path: string, bytes: Uint8Array): Promise<void>; finish(): Promise<string>; abort(): Promise<void> };
+type Sink = { token?: string; write(path: string, bytes: Uint8Array): Promise<void>; finish(): Promise<string>; abort(): Promise<void> };
 
 const encode = (value: unknown) => new TextEncoder().encode(typeof value === "string" ? value : JSON.stringify(value, null, 2));
 
@@ -19,6 +21,7 @@ async function openSink(name: string, onDesktopComplete?: (token: string) => voi
     const begun = await desktop.captureBegin(name);
     if (!begun) return null;
     return {
+      token: begun.token,
       write: (path, bytes) => desktop.captureWrite(begun.token, path, bytes),
       finish: async () => {
         await desktop.captureEnd(begun.token, !onDesktopComplete, !!onDesktopComplete);
@@ -55,6 +58,7 @@ export async function exportCapture(
   onProgress: (p: CaptureProgress) => void,
   signal: AbortSignal,
   onDesktopComplete?: (token: string) => void,
+  newShotIds?: readonly string[],
 ): Promise<string | null> {
   if (!setup.reference) throw new UserInputError("请先加载参考模型（代表真实建筑）。");
   if (!project.viewpoints.length) throw new UserInputError("当前没有拍摄点，请先生成或导入航线。");
@@ -68,17 +72,35 @@ export async function exportCapture(
   const sink = await openSink(`${project.name.replace(/[\\/:*?"<>|]/g, "-")}-capture-${stamp}`, onDesktopComplete);
   if (!sink) return null;
   const { width, height, jpegQuality } = setup.capture;
+  const offsets = activePartOffsets(project, setup);
+  const transforms = activePartTransforms(project, setup);
   let renderer: Awaited<ReturnType<typeof createCaptureRenderer>> | null = null;
   try {
-    onProgress({ done: 0, total: frames.length, stage: "prepare" });
-    renderer = await createCaptureRenderer(setup.reference, setup.frame, width, height);
-    for (const frame of frames) {
+    let toRender = frames;
+    if (newShotIds) {
+      if (!sink.token || !window.p15Desktop || !newShotIds.length) throw new UserInputError("增量拍摄需要桌面版和有效的补拍机位。");
+      const newIds = new Set(newShotIds);
+      toRender = frames.filter(f => newIds.has(f.viewpoint.id));
+      if (toRender.length !== newIds.size) throw new UserInputError("补拍机位已更改，请重新分析缺格。");
+      const reused = await window.p15Desktop.captureReuse(sink.token, {
+        crs: capture.crs, reference: {sha256: setup.reference.sha256, ...setup.frame, partOffsets: offsets, partTransforms: transforms},
+        frames: capture.frames.flatMap((f, i) => newIds.has(f.viewpointId) ? [] : [{viewpointId: f.viewpointId,
+          file: f.file, droneId: f.droneId, center: groundTruth.frames[i].center, qvec: groundTruth.frames[i].qvec,
+          camera: capture.cameras.find(c => c.id === f.camera)!}]),
+      });
+      if (!reused) { await sink.abort(); return null; }
+      const priors = new Map(reused.map(f => [f.viewpointId, f]));
+      for (const f of capture.frames) Object.assign(f, priors.get(f.viewpointId));
+    }
+    onProgress({ done: 0, total: toRender.length, stage: "prepare" });
+    renderer = await createCaptureRenderer(setup.reference, setup.frame, width, height, offsets, transforms);
+    for (const [index, frame] of toRender.entries()) {
       if (signal.aborted) throw new DOMException("cancelled", "AbortError");
       const bytes = await renderer.shoot({ position: frame.viewpoint.position, target: frame.viewpoint.target, fov: frame.drone.fov }, jpegQuality);
       await sink.write(frame.file, bytes);
-      onProgress({ done: frame.index + 1, total: frames.length, stage: "render" });
+      onProgress({ done: index + 1, total: toRender.length, stage: "render" });
     }
-    onProgress({ done: frames.length, total: frames.length, stage: "finish" });
+    onProgress({ done: toRender.length, total: toRender.length, stage: "finish" });
     // Metadata last: a folder with capture.json is complete.
     await sink.write("ground_truth/poses.json", encode(groundTruth));
     await sink.write("ground_truth/colmap/cameras.txt", encode(colmap.camerasTxt));
@@ -92,10 +114,24 @@ export async function exportCapture(
         sha256: setup.reference.sha256,
         upAxis: setup.frame.upAxis,
         offset: setup.frame.offset,
-        note: "model -> app: if upAxis is z, (x, y, z) -> (x, z, -y); then add offset. app -> ENU: E = x, N = -z, U = y.",
+        ...(offsets && { partOffsets: offsets, partOffsetRule: "Keys are node: followed by a top-level GLB node name. Add its translation in app metres after axis conversion." }),
+        ...(transforms && { partTransforms: transforms, partTransformRule: "node: keys identify named top-level GLB nodes. The capture-building key applies to the whole asset after node placement. Convert vertices and the source pivot to app axes. About that pivot, apply local scale then intrinsic XYZ rotation in degrees (rotationXYZ, or [0, rotation, 0] when absent). Apply each node offset after its transform, and the shared frame offset after the whole-asset transform." }),
+        note: "For Z-up models, convert (x, y, z) to (x, z, -y). Apply any part transform, then the part offset and frame offset. App coordinates map to ENU as E = x, N = -z, U = y.",
         attribution: setup.attribution,
       }),
     );
+    if (setup.proxy) {
+      let proxyBytes: Uint8Array | undefined;
+      try {
+        const proxy = await loadGlb(setup.proxy);
+        const obj = plannerObj(proxy, setup.frame, offsets, transforms);
+        if (obj.length <= 8_000_000) proxyBytes = encode(obj);
+      } catch (err) {
+        console.warn("Could not export the planning proxy for photo pairing.", err);
+      }
+      if (signal.aborted) throw new DOMException("cancelled", "AbortError");
+      if (proxyBytes && proxyBytes.byteLength <= 8_000_000) await sink.write("planning/proxy.obj", proxyBytes);
+    }
     await sink.write("capture.json", encode(capture));
     return await sink.finish();
   } catch (error) {

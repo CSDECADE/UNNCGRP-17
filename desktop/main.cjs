@@ -242,11 +242,17 @@ async function captureJob(operation) {
 }
 handle("p15:capture-capabilities", () => captureWorkflow.capabilities());
 handle("p15:capture-plan", (request) => captureJob(() => captureWorkflow.plan(request)));
+handle("p15:capture-gap-plan", (request) => captureJob(async () => {
+  const chosen = await dialog.showOpenDialog(win, { title: "选择与白模对齐的完整 ENU 稠密点云",
+    properties: ["openFile"], filters: [{ name: "稠密点云 PLY", extensions: ["ply"] }] });
+  if (chosen.canceled || !chosen.filePaths.length) return { canceled: true };
+  return captureWorkflow.plan(request, chosen.filePaths[0]);
+}));
 handle("p15:capture-reconstruct", (token) => captureJob(() => {
   const folder = lastCapture?.token === token ? lastCapture.folder : null;
   return captureWorkflow.reconstruct(folder);
 }));
-const CAPTURE_PATH = /^(capture\.json|images\/[A-Za-z0-9_.-]{1,80}\.(jpg|jpeg|png)|ground_truth\/(poses\.json|reference\.glb|reference_frame\.json|colmap\/(cameras|images|points3D)\.txt))$/;
+const CAPTURE_PATH = /^(capture\.json|planning\/proxy\.obj|images\/[A-Za-z0-9_.-]{1,80}\.(jpg|jpeg|png)|ground_truth\/(poses\.json|reference\.glb|reference_frame\.json|colmap\/(cameras|images|points3D)\.txt))$/;
 handle("p15:capture-begin", async (name) => {
   if (typeof name !== "string" || name.length > 120) throw new Error("无效的照片包名称");
   const result = await dialog.showOpenDialog(win, {
@@ -262,6 +268,13 @@ handle("p15:capture-begin", async (name) => {
   captures.set(token, folder);
   return { token, folderName: path.basename(folder) };
 });
+handle("p15:capture-reuse", async (token, request) => {
+  const folder = captures.get(token);
+  if (!folder) throw fileError("EXPIRED");
+  const chosen = await dialog.showOpenDialog(win, { title: "选择原照片包（含 capture.json）", properties: ["openDirectory"] });
+  if (chosen.canceled || !chosen.filePaths.length) return null;
+  return require("./reuse-photos.cjs").reusePhotos(chosen.filePaths[0], folder, request);
+});
 handle("p15:capture-write", async (token, relative, bytes) => {
   const folder = captures.get(token);
   if (!folder) throw fileError("EXPIRED");
@@ -275,6 +288,10 @@ handle("p15:capture-end", async (token, reveal, completed) => {
   const folder = captures.get(token);
   captures.delete(token);
   if (folder && completed === true && fs.existsSync(path.join(folder, "capture.json"))) lastCapture = { token, folder };
+  if (folder && !completed && !reveal) {
+    // An early cancellation can leave an empty folder. An incomplete package with files is retained.
+    await fs.promises.rmdir(folder).catch(err => { if (err.code !== "ENOTEMPTY" && err.code !== "ENOENT") throw err; });
+  }
   if (folder && reveal) shell.showItemInFolder(path.join(folder, "capture.json"));
 });
 handle("p15:recent-list", () => recent.list());

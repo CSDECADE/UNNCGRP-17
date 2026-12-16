@@ -158,6 +158,7 @@ export function buildCapturePackage(p: Project, settings: CaptureSettings, meta:
         droneId: f.drone.id,
         viewpointId: f.viewpoint.id,
         index: f.index,
+        plannedDirectionEnu: appToEnu(norm(sub(f.viewpoint.target, f.viewpoint.position))).map(n => round(n)),
         position: prior.map((n) => round(n, 3)),
         gps: { lat: round(gps.lat, 9), lon: round(gps.lon, 9), alt: round(gps.alt, 3) },
         positionSigma: [h, h, v],

@@ -3,6 +3,7 @@ import {
   useContext,
   useEffect,
   useRef,
+  useMemo,
   useState,
   type ReactNode,
 } from "react";
@@ -25,6 +26,7 @@ import type {
 } from "./types";
 import type { AutosaveStatus } from "./feedback";
 import {
+  sessionWithBuildingPlacement,
   jumpHistory,
   pushHistory,
   redoHistory,
@@ -36,7 +38,11 @@ import {
   type Session,
 } from "./history";
 import { defaultReconstruction, type ReconstructionSetup } from "./reconstruction";
+import { buildingOffsetFor, wholeBuilding, withBuildingOffset } from "./capture/buildingPlacement";
+import { capturePlanStatus, queueFixedShotCheck, recordCapturePlanEdit } from "./capture/planStatus";
 import {
+  supportsTransform,
+  syncMovedFlightPoint,
   beginTransformSession,
   updateTransformSession,
   commitTransformHistory,
@@ -53,6 +59,7 @@ function useEditorState() {
     [selection, setSelectionState] = useState<Selection>(null);
   const [tool, setToolState] = useState<Tool>("select"),
     [view, setViewState] = useState<CameraView>("perspective");
+  const [cameraDroneId, setCameraDroneId] = useState<string>();
   const [progress, setProgress] = useState(0),
     [playing, setPlayingState] = useState(false),
     [speed, setSpeed] = useState(1),
@@ -73,6 +80,11 @@ function useEditorState() {
     transformTargetRef = useRef(transformTarget), snapRef = useRef(snap),
     lockHeightRef = useRef(lockHeight), transformSessionRef = useRef<TransformSession | null>(null);
   const project = candidate ?? transientDraft ?? history.present.project;
+  const buildingPartPivot = useRef<{ id: string; center: Vec3 } | null>(null);
+  const placedReconstruction = useMemo(() => {
+    if (!reconstruction || !project.buildingOffset) return reconstruction;
+    return { ...reconstruction, frame: { ...reconstruction.frame, offset: project.buildingOffset } };
+  }, [reconstruction, project.buildingOffset]);
   // Native canvas events can arrive before the separate R3F root receives context updates.
   function readProject() {
     return candidateRef.current ?? transformSessionRef.current?.draft ?? historyRef.current.present.project;
@@ -82,9 +94,14 @@ function useEditorState() {
     const id = setTimeout(() => setMessage(""), 4500);
     return () => clearTimeout(id);
   }, [message]);
-  function writeHistory(update: (h: History) => History) {
-    const next = update(historyRef.current);
-    if (next === historyRef.current) return;
+  function writeHistory(update: (h: History) => History, manualEdit = false) {
+    const before = historyRef.current;
+    let next = update(before);
+    if (next === before) return;
+    if (manualEdit) {
+      const project = queueFixedShotCheck(before.present.project, next.present.project, reconstructionRef.current);
+      if (project !== next.present.project) next = { ...next, present: { ...next.present, project } };
+    }
     historyRef.current = next;
     setHistory(next);
   }
@@ -113,9 +130,8 @@ function useEditorState() {
     }
     selectionRef.current = next;
     setSelectionState(next);
-    if (next?.type === "viewpoint" && !candidateRef.current && !previewRef.current) {
-      toolRef.current = "translate";
-      setToolState("translate");
+    if (next?.type === "viewpoint" && toolRef.current !== "select" && !candidateRef.current && !previewRef.current) {
+      setTool("translate");
     }
   }
   function setTool(next: Tool) {
@@ -130,6 +146,13 @@ function useEditorState() {
   }
   function setPreview(next: boolean) {
     if (next !== previewRef.current) cancelTransform();
+    if (next && !previewRef.current) {
+      const current = readProject();
+      setCameraDroneId(id => current.drones.some(d => d.id === id) ? id : chosenDrone(current)?.id);
+    } else if (!next) {
+      setCameraDroneId(undefined);
+      if (viewRef.current === "drone") setView("perspective");
+    }
     previewRef.current = next;
     setPreviewState(next);
   }
@@ -159,15 +182,38 @@ function useEditorState() {
     lockHeightRef.current = next;
     setLockHeightState(next);
   }
-  function beginTransform(next: Selection): boolean {
-    if (transformSessionRef.current || candidateRef.current || previewRef.current || playingRef.current) return false;
+  function setBuildingOffset(offset: Vec3, id = wholeBuilding) {
+    if (!reconstructionRef.current || previewRef.current || candidateRef.current) return;
+    commit(p => {
+      const previous = buildingOffsetFor(p, id, reconstructionRef.current!.frame.offset);
+      return previous.every((v, i) => v === offset[i]) ? p : recordCapturePlanEdit(p, withBuildingOffset(p, id, offset));
+    }, false, "移动采集建筑");
+  }
+  function beginTransform(next: Selection, tool: "translate" | "rotate" | "scale"): boolean {
+    if (!supportsTransform(next, tool) || toolRef.current !== tool || transformSessionRef.current || candidateRef.current || previewRef.current || playingRef.current) return false;
     const session = beginTransformSession(historyRef.current.present.project, next, {
       target: transformTargetRef.current, snap: snapRef.current, lockHeight: lockHeightRef.current,
-    });
+    }, historyRef.current.present.project.buildingOffset ?? reconstructionRef.current?.frame.offset,
+      buildingPartPivot.current?.id === next?.id ? buildingPartPivot.current?.center : undefined);
     if (!session) return false;
     transformSessionRef.current = session;
     setTransientDraft(session.draft);
     return true;
+  }
+  function setObjectShape(selection: NonNullable<Selection>, values: { rotationXYZ: Vec3 } | { size: Vec3 }) {
+    if (previewRef.current || playingRef.current || candidateRef.current || selectionRef.current?.id !== selection.id ||
+        !supportsTransform(selection, "rotationXYZ" in values ? "rotate" : "scale")) return;
+    const pivot = buildingPartPivot.current;
+    if (selection.type === "captureBuilding" && pivot?.id !== selection.id) return;
+    cancelTransform();
+    const h = historyRef.current;
+    const session = beginTransformSession(h.present.project, selection, { target: "position", snap: 0, lockHeight: false },
+      reconstructionRef.current?.frame.offset, pivot?.center);
+    if (!session) return;
+    const next = commitTransformHistory(h, updateTransformSession(session, values), "rotationXYZ" in values ? "旋转对象" : "缩放对象");
+    if (next === h) return;
+    setProgress(0);
+    writeHistory(() => next);
   }
   function updateTransform(values: Record<string, unknown>) {
     const session = transformSessionRef.current;
@@ -184,7 +230,7 @@ function useEditorState() {
     if (next === historyRef.current) return;
     setPlaying(false);
     setProgress(0);
-    writeHistory(() => next);
+    writeHistory(() => next, true);
   }
   function commit(next: Project | ((p: Project) => Project), manual = true, label?: string) {
     cancelTransform();
@@ -194,8 +240,16 @@ function useEditorState() {
     writeHistory((h) => {
       const p = typeof next === "function" ? next(h.present.project) : next;
       if (p === h.present.project) return h;
-      return pushHistory(h, manual ? { ...p, source: "用户手动编排" } : p, label);
-    });
+      return pushHistory(h, manual ? { ...recordCapturePlanEdit(h.present.project, p), source: "用户手动编排" } : p, label);
+    }, manual);
+  }
+  /** The native result completes the same edit; undo/redo crosses it in one step. */
+  function finishFixedShotCheck(original: Project, result: Project) {
+    const h = historyRef.current;
+    if (h.present.project !== original || transformSessionRef.current || candidateRef.current ||
+        previewRef.current || capturePlanStatus(result, reconstructionRef.current) !== "computed") return false;
+    writeHistory(() => ({ ...h, present: { ...h.present, project: result } }));
+    return true;
   }
   function patch(
     type: NonNullable<Selection>["type"],
@@ -211,17 +265,23 @@ function useEditorState() {
             m.id === id && !m.locked ? { ...m, ...values } : m,
           ),
         };
-      if (type === "drone")
-        return {
-          ...p,
-          drones: p.drones.map((d) => (d.id === id ? { ...d, ...values } : d)),
-        };
-      return clearTiming({
-        ...p,
-        viewpoints: p.viewpoints.map((v) =>
-          v.id === id ? { ...v, ...values } : v,
-        ),
-      });
+      if (type === "drone") {
+        const next = { ...p, drones: p.drones.map(d => d.id === id ? { ...d, ...values } : d) };
+        const moved = next.drones.find(d => d.id === id);
+        return "position" in values && moved?.flightPath
+          ? syncMovedFlightPoint(next, id, moved.flightPath[0].time, { position: moved.position }) : next;
+      }
+      const point = p.viewpoints.find(v => v.id === id);
+      if (!point) return p;
+      const next = { ...p, viewpoints: p.viewpoints.map(v => v.id === id ? { ...v, ...values } : v) };
+      if (point.time !== undefined && p.drones.find(d => d.id === point.droneId)?.flightPath &&
+          Object.keys(values).every(key => key === "position" || key === "target")) {
+        const moved = next.viewpoints.find(v => v.id === id)!;
+        return syncMovedFlightPoint(next, point.droneId, point.time, { position: moved.position, target: moved.target });
+      }
+      if (Object.keys(values).every(key => key === "name")) return next;
+      const affected = typeof values.droneId === "string" ? [point.droneId, values.droneId] : [point.droneId];
+      return clearTiming(next, affected);
     }, true, "修改属性");
   }
   function addModel(kind: ModelKind) {
@@ -270,7 +330,7 @@ function useEditorState() {
       position: position ?? ([...d.position] as Vec3),
       target: [0, 8, 0] as Vec3,
     };
-    commit((p) => clearTiming({ ...p, viewpoints: [...p.viewpoints, v] }), true, `添加${v.name}`);
+    commit((p) => clearTiming({ ...p, viewpoints: [...p.viewpoints, v] }, [d.id]), true, `添加${v.name}`);
     select({ type: "viewpoint", id: v.id });
     setTool("translate");
     setMessage("拍摄点已添加，可调整高度或指定镜头目标。");
@@ -320,14 +380,19 @@ function useEditorState() {
   /** Reconstruction settings are not undoable; they change rarely and hold large model files. */
   function setReconstruction(update: (r: ReconstructionSetup) => ReconstructionSetup | undefined) {
     const next = update(reconstructionRef.current ?? defaultReconstruction());
+    if (selectionRef.current?.type === "captureBuilding" &&
+      (next?.reference?.sha256 !== reconstructionRef.current?.reference?.sha256 ||
+       next?.proxy?.sha256 !== reconstructionRef.current?.proxy?.sha256)) select(null);
     reconstructionRef.current = next;
     setReconstructionState(next);
   }
   /** Snapshot of the committed session, used for .aeproj packages and autosave. */
   function exportSession(): Session {
     const session: Session = { history: historyRef.current, checkpoints: checkpointsRef.current };
-    if (reconstructionRef.current) session.reconstruction = reconstructionRef.current;
-    return session;
+    const setup = reconstructionRef.current;
+    if (!setup) return session;
+    session.reconstruction = setup;
+    return sessionWithBuildingPlacement(session);
   }
   /** Replace the whole session, e.g. after opening a package. */
   function loadSession(session: Session) {
@@ -344,13 +409,16 @@ function useEditorState() {
   }
   function remove() {
     const selected = selectionRef.current;
-    if (!selected || candidateRef.current) return;
+    if (!selected || selected.type === "captureBuilding" || candidateRef.current) return;
     const m = historyRef.current.present.project.models.find((m) => m.id === selected.id);
     if (m?.locked) {
       setMessage("请先解锁对象。");
       return;
     }
-    commit((p) => clearTiming(removeObject(p, selected.type, selected.id)), true, "删除对象");
+    commit((p) => {
+      const owner = p.viewpoints.find(v => v.id === selected.id)?.droneId;
+      return clearTiming(removeObject(p, selected.type, selected.id), owner ? [owner] : []);
+    }, true, "删除对象");
     select(null);
   }
   function duplicate() {
@@ -405,6 +473,8 @@ function useEditorState() {
     project,
     readProject,
     committedProject: history.present.project,
+    finishFixedShotCheck,
+    capturePlanStatus: capturePlanStatus(history.present.project, reconstruction),
     isTransforming: transientDraft !== null,
     beginTransform,
     updateTransform,
@@ -420,8 +490,10 @@ function useEditorState() {
     select,
     tool,
     setTool,
-    view,
+    view: view === "drone" && !project.drones.length ? "perspective" as const : view,
     setView,
+    cameraDrone: project.drones.find(d => d.id === cameraDroneId) ?? chosenDrone() ?? project.drones[0],
+    setCameraDroneId,
     progress,
     setProgress,
     playing,
@@ -467,7 +539,10 @@ function useEditorState() {
     deleteCheckpoint,
     exportSession,
     loadSession,
-    reconstruction,
+    reconstruction: placedReconstruction,
+    setBuildingOffset,
+    setObjectShape,
+    buildingPartPivot,
     setReconstruction,
     newProject: () => loadSession({ history: startHistory(emptyProject(), "新建项目"), checkpoints: [] }),
     example: () => loadSession({ history: startHistory(exampleProject(), "打开示例"), checkpoints: [] }),

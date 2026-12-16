@@ -107,10 +107,13 @@ const str = (s: unknown): string =>
   typeof s === "string" && s.trim().length > 0 && s.length <= 160
     ? s
     : fail("名称或标识无效");
-const vec = (v: unknown, positive = false): Vec3 =>
+const vec = (v: unknown, positive = false, limit = 10000): Vec3 =>
   Array.isArray(v) && v.length === 3
-    ? (v.map((n) => finite(n, positive ? 0.1 : -10000)) as Vec3)
+    ? (v.map((n) => finite(n, positive ? 0.1 : -limit, limit)) as Vec3)
     : fail("三维坐标无效");
+function orientation(value: Record<string, unknown>) {
+  return { rotation: finite(value.rotation), ...(value.rotationXYZ !== undefined && { rotationXYZ: vec(value.rotationXYZ) }) };
+}
 const color = (c: unknown) =>
   typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c) ? c : fail("颜色格式无效");
 const bool = (x: unknown) =>
@@ -133,7 +136,7 @@ export function validateProject(input: unknown): Project {
       name: str(m.name),
       kind: m.kind as ModelKind,
       position: vec(m.position),
-      rotation: finite(m.rotation),
+      ...orientation(m),
       size: vec(m.size, true),
       color: color(m.color),
       visible: bool(m.visible),
@@ -142,14 +145,22 @@ export function validateProject(input: unknown): Project {
   });
   const drones: Drone[] = array(p.drones, 50).map((x) => {
     const d = record(x);
+    const flightPath = d.flightPath === undefined ? undefined : array(d.flightPath, 100000).map((item) => {
+      const point = record(item);
+      return { position: vec(point.position), target: vec(point.target), time: finite(point.time, 0, 86400) };
+    });
+    if (flightPath && (!flightPath.length || flightPath[0].time !== 0 ||
+        flightPath.some((point, i) => i > 0 && point.time <= flightPath[i-1].time))) fail("完整航线时间无效");
     return {
       id: str(d.id),
       name: str(d.name),
       position: vec(d.position),
-      rotation: finite(d.rotation),
+      ...orientation(d),
+      ...(d.scale !== undefined && { scale: vec(d.scale, true) }),
       color: color(d.color),
       fov: finite(d.fov, 10, 120),
       visible: bool(d.visible),
+      ...(flightPath && { flightPath }),
     };
   });
   const viewpoints: Viewpoint[] = array(p.viewpoints, 2000).map((x) => {
@@ -175,6 +186,15 @@ export function validateProject(input: unknown): Project {
       fail("同一航线的时间信息必须完整");
     if (timed.some((v, i) => i > 0 && v.time! <= timed[i - 1].time!))
       fail("航线时间必须严格递增");
+    if (d.flightPath) {
+      const arrivals = new Map(d.flightPath.map(point => [point.time, point]));
+      if (d.position.some((n, i) => n !== d.flightPath![0].position[i]) ||
+          route.some(shot => {
+            const node = shot.time === undefined ? undefined : arrivals.get(shot.time);
+            return !node || shot.position.some((n, i) => n !== node.position[i]) ||
+              shot.target.some((n, i) => n !== node.target[i]);
+          })) fail("拍摄点或起点与完整航线不匹配");
+    }
   }
   const source = ["内置示例", "用户手动编排", "导入的算法结果"].includes(
     String(p.source),
@@ -182,6 +202,54 @@ export function validateProject(input: unknown): Project {
     ? (p.source as Project["source"])
     : fail("方案来源无效");
   const project: Project = { version: 1, name: str(p.name), models, drones, viewpoints, source };
+  function coverageRatios(report: Record<string, unknown>) {
+    const multi = report.multiView === undefined ? undefined : record(report.multiView);
+    return { overall: finite(report.overall, 0, 1), effective: finite(report.effective, 0, 1),
+      ...(multi && { multiView: { ratio: finite(multi.ratio, 0, 1), minAngleDeg: finite(multi.minAngleDeg, Number.MIN_VALUE, 180) } }) };
+  }
+  if (p.reportedCoverage !== undefined) {
+    const report = record(p.reportedCoverage);
+    project.reportedCoverage = { ...coverageRatios(report),
+      ...(report.targetMet !== undefined && { targetMet: bool(report.targetMet) }) };
+  }
+  function partOffsets(value: unknown) {
+    return Object.fromEntries(Object.entries(record(value)).map(([id, offset]) => [id, vec(offset)]));
+  }
+  function partTransforms(value: unknown) {
+    return Object.fromEntries(Object.entries(record(value)).map(([id, raw]) => {
+      const part = record(raw);
+      return [id, { pivot: vec(part.pivot, false, Number.MAX_VALUE), ...orientation(part), scale: vec(part.scale, true) }];
+    }));
+  }
+  if (p.buildingPartOffsets !== undefined) project.buildingPartOffsets = partOffsets(p.buildingPartOffsets);
+  if (p.buildingPartTransforms !== undefined) project.buildingPartTransforms = partTransforms(p.buildingPartTransforms);
+  if (p.capturePlan === "edited") project.capturePlan = "edited";
+  else if (p.capturePlan !== undefined) {
+    const plan = record(p.capturePlan);
+    if (typeof plan.proxySha256 !== "string" || !/^[0-9a-f]{64}$/.test(plan.proxySha256) ||
+        (plan.upAxis !== "y" && plan.upAxis !== "z")) return fail("采集航线的规划记录无效");
+    project.capturePlan = { proxySha256: plan.proxySha256, upAxis: plan.upAxis, offset: vec(plan.offset) };
+    const saved = project.capturePlan;
+    if (plan.gapShots !== undefined) {
+      const ids = new Set(project.viewpoints.map(v => v.id));
+      saved.gapShots = [...new Set(array(plan.gapShots, 400).filter((id): id is string => typeof id === "string" && ids.has(id)))];
+    }
+    if (plan.partOffsets !== undefined) saved.partOffsets = partOffsets(plan.partOffsets);
+    if (plan.partTransforms !== undefined) saved.partTransforms = partTransforms(plan.partTransforms);
+    if (plan.coverageGoal !== undefined) saved.coverageGoal = finite(plan.coverageGoal, 0.01, 1);
+    if (plan.demoLimits !== undefined) saved.demoLimits = bool(plan.demoLimits);
+    if (plan.edited !== undefined) saved.edited = bool(plan.edited);
+    if (plan.flights !== undefined) saved.flights = array(plan.flights, 2).map(value => {
+      const flight = record(value);
+      return { start: vec(flight.start), goal: vec(flight.goal) };
+    });
+    if (plan.fixedCheck === "pending") saved.fixedCheck = "pending";
+    else if (plan.fixedCheck !== undefined) {
+      const check = record(plan.fixedCheck);
+      saved.fixedCheck = { ...coverageRatios(check), targetMet: bool(check.targetMet) };
+    }
+  }
+  if (p.buildingOffset !== undefined) project.buildingOffset = vec(p.buildingOffset);
   if (p.background !== undefined) project.background = validateBackground(p.background);
   return project;
 }
@@ -199,33 +267,36 @@ export function routeFor(p: Project, id: string) {
 }
 export function timing(p: Project) {
   const timed =
-    p.viewpoints.length > 0 && p.viewpoints.every((v) => v.time !== undefined);
-  return {
-    timed,
-    duration: timed
-      ? Math.max(1, ...p.viewpoints.map((v) => v.time!))
-      : Math.max(
-          10,
-          ...p.drones.map((d) => Math.max(1, routeFor(p, d.id).length - 1) * 6),
-        ),
-  };
+    (p.viewpoints.length > 0 || p.drones.some(d => d.flightPath?.length)) && p.viewpoints.every(v => v.time !== undefined);
+  let duration = timed ? 1 : 10;
+  for (const d of p.drones) {
+    const shots = routeFor(p, d.id);
+    const end = d.flightPath?.at(-1)?.time ?? (timed ? shots.at(-1)?.time ?? 0 : (shots.length - 1) * 6);
+    duration = Math.max(duration, end);
+  }
+  return { timed, duration };
 }
 export function poseAt(
   p: Project,
   drone: Drone,
   progress: number,
 ): { position: Vec3; target: Vec3 } {
-  const route = routeFor(p, drone.id);
+  const route = drone.flightPath ?? routeFor(p, drone.id);
   if (!route.length) return { position: drone.position, target: [0, 0, 0] };
   const { timed, duration } = timing(p),
     cursor = Math.max(0, Math.min(1, progress)) * duration;
-  const times = route.map((v, i) => (timed ? v.time! : i * 6));
-  if (cursor <= times[0])
+  const timeAt = (i: number) => drone.flightPath || timed ? route[i].time! : i * 6;
+  if (cursor <= timeAt(0))
     return { position: route[0].position, target: route[0].target };
-  const next = times.findIndex((t) => t > cursor);
-  if (next < 0)
+  if (cursor >= timeAt(route.length - 1))
     return { position: route.at(-1)!.position, target: route.at(-1)!.target };
-  const t = (cursor - times[next - 1]) / (times[next] - times[next - 1]);
+  let lo = 0, next = route.length - 1;
+  while (next - lo > 1) {
+    const mid = (lo + next) >>> 1;
+    if (timeAt(mid) <= cursor) lo = mid;
+    else next = mid;
+  }
+  const t = (cursor - timeAt(lo)) / (timeAt(next) - timeAt(lo));
   const mix = (a: Vec3, b: Vec3): Vec3 =>
     a.map((n, i) => n + (b[i] - n) * t) as Vec3;
   return {
@@ -244,11 +315,22 @@ export function removeObject(p: Project, type: string, id: string): Project {
     };
   return { ...p, viewpoints: p.viewpoints.filter((v) => v.id !== id) };
 }
-export function clearTiming(p: Project): Project {
+export function clearTiming(p: Project, affected = p.drones.map(d => d.id)): Project {
+  const drones = p.drones.map(d => {
+    if (!d.flightPath || !affected.includes(d.id)) return d;
+    const { flightPath, ...manualDrone } = d;
+    return manualDrone;
+  });
+  const keepTimes = new Set(drones.filter(d => "flightPath" in d).map(d => d.id));
   return {
     ...p,
+    drones,
     source: "用户手动编排",
-    viewpoints: p.viewpoints.map(({ time: _, ...v }) => v),
+    viewpoints: p.viewpoints.map(v => {
+      if (keepTimes.has(v.droneId)) return v;
+      const { time, ...untimed } = v;
+      return untimed;
+    }),
   };
 }
 // Distance in metres from each path point to its camera target along the normal.
@@ -281,7 +363,9 @@ function importPath(input: unknown[], p: Project): Project {
   const droneId = drones[0].id;
   return validateProject({
     ...p,
-    drones,
+    capturePlan: undefined,
+    reportedCoverage: undefined,
+    drones: drones.map(d => d.id === droneId ? { ...d, flightPath: undefined } : d),
     viewpoints: [
       ...p.viewpoints.filter((v) => v.droneId !== droneId),
       ...points.map((x, i) => ({ id: uid(), droneId, name: `拍摄点 ${i + 1}`, position: x.position, target: x.target })),
@@ -296,6 +380,9 @@ export function importPlan(text: string, p: Project): Project {
   if (result.version !== 1) fail("不支持此方案版本");
   return validateProject({
     ...p,
+    capturePlan: undefined,
+    reportedCoverage: undefined,
+    drones: p.drones.map(d => ({ ...d, flightPath: undefined })),
     viewpoints: result.viewpoints,
     source: "导入的算法结果",
   });
@@ -314,5 +401,5 @@ export function reorderPoint(p: Project, id: string, delta: number): Project {
     viewpoints: p.viewpoints.map((x) =>
       x.droneId === v.droneId ? route[i++] : x,
     ),
-  });
+  }, [v.droneId]);
 }

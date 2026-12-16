@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PerspectiveCamera, Vector3 } from "three";
+import { BoxGeometry, Group, Mesh, MeshBasicMaterial, PerspectiveCamera, Vector3, type Object3D } from "three";
 import {
   appToEnu, buildCapturePackage, colmapPose, enuToApp, enuToGps, gpsToEnu, intrinsics, quaternion,
 } from "../src/core/capture/format.ts";
@@ -8,6 +8,7 @@ import { applyRoute, orbitShots, DEFAULT_ORBIT } from "../src/core/capture/orbit
 import { DEFAULT_CAPTURE } from "../src/core/reconstruction.ts";
 import { emptyProject, exampleProject, routeFor } from "../src/core/project.ts";
 import type { Vec3 } from "../src/core/types.ts";
+import { cameraFrustumSegments } from "../src/scene/cameraFrustum.ts";
 
 const close = (a: number, b: number, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≉ ${b}`);
 
@@ -34,6 +35,85 @@ test("intrinsics from vertical field of view", () => {
   close(k.fy, 1536 / Math.tan((58.1 * Math.PI) / 360));
   assert.equal(k.fx, k.fy);
   assert.deepEqual([k.cx, k.cy], [2048, 1536]);
+});
+
+test("dashed frustum edges reach the ground along the exported photo's corner rays", () => {
+  const position: Vec3 = [3, 40, 7], target: Vec3 = [3, 0, 7];
+  for (const [w, h] of [[2048, 1536], [1080, 1920]]) {
+    const { solid, dashed } = cameraFrustumSegments(position, target, 70, w / h);
+    assert.equal(solid.length, 16);
+    assert.equal(dashed.length, 8);
+    const imageCorners = [[0, h], [w, h], [w, 0], [0, 0]];
+    for (let i = 0; i < 4; i++) {
+      const [start, end] = dashed.slice(i * 2, i * 2 + 2);
+      assert.deepEqual(start, solid[i * 4 + 1]);
+      close(start[1], 28);
+      assert.equal(end[1], 0);
+      for (const point of [start, end]) {
+        const pixel = project(point, position, target, w, h, 70);
+        close(pixel.u, imageCorners[i][0]);
+        close(pixel.v, imageCorners[i][1]);
+      }
+    }
+  }
+});
+
+test("frustum extensions require a forward ground hit beyond the solid outline", () => {
+  const p: Vec3 = [0, 20, 0];
+  const level = cameraFrustumSegments(p, [0, 20, -30], 60, 1);
+  assert.equal(level.dashed.length, 4); // Only the two lower edges hit the ground.
+  for (const end of [level.dashed[1], level.dashed[3]]) {
+    close(end[1], 0);
+    close(end[2], -20 / Math.tan(Math.PI / 6));
+  }
+  // An upward tilt of half the vertical field of view makes the lower edges parallel.
+  assert.equal(cameraFrustumSegments(p, [0, 30, -10], 90, 1).dashed.length, 0);
+  assert.equal(cameraFrustumSegments(p, [0, 40, 0], 70, 1).dashed.length, 0);
+  const nearGround = cameraFrustumSegments([0, 1, 0], [0, -20, 0], 70, 1);
+  assert.equal(nearGround.dashed.length, 0);
+  assert.ok(nearGround.solid.every(point => point[1] >= 0));
+  assert.equal(cameraFrustumSegments([0, 0, 0], [0, 3, 0], 70, 1).dashed.length, 0);
+  assert.deepEqual(cameraFrustumSegments(p, p, 70, 1), { solid: [], dashed: [] });
+});
+
+test("each frustum edge stops at its first visible surface, even inside the short outline", () => {
+  const wall = (x: number, y: number, z: number, width = 4) => {
+    const mesh = new Mesh(new BoxGeometry(width, width, 1));
+    mesh.position.set(x, y, z);
+    return mesh;
+  };
+  const near = wall(-5, 15, -5.5), far = wall(-10, 10, -10.5);
+  const upper = wall(24, 44, -24.5);
+  const belowGround = wall(25, -5, -25.5);
+  const roots = new Map<Object3D, string | undefined>([far, upper, near, belowGround].map(mesh => [mesh, undefined]));
+  const lines = () => cameraFrustumSegments([0, 20, 0], [0, 20, -40], 90, 1, roots);
+  const ends = lines().dashed.filter((_, i) => i % 2 === 1);
+  assert.equal(ends.length, 3);
+  const expected = [[-5, 15, -5], [20, 0, -20], [24, 44, -24]];
+  ends.forEach((point, i) => point.forEach((value, axis) => close(value, expected[i][axis])));
+  assert.ok(lines().dashed[0][2] > -5, "near wall has a visible dashed approach");
+  near.position.x = 30;
+  close(lines().dashed[1][2], -10);
+  far.visible = false;
+  close(lines().dashed[1][1], 0);
+});
+
+test("frustum rays ignore their own drone, hidden ancestors and invisible materials", () => {
+  const aircraft = new Mesh(new BoxGeometry(90, 90, 2));
+  const parent = new Group(), body = new Group();
+  parent.position.set(0, 12, -7);
+  parent.add(body); body.add(aircraft);
+  const ghost = new Mesh(new BoxGeometry(90, 90, 1), new MeshBasicMaterial({ transparent: true, opacity: 0 }));
+  ghost.position.z = -3;
+  const roots = new Map<Object3D, string | undefined>([[body, "B"], [ghost, undefined]]);
+  const ends = (droneId: string) => cameraFrustumSegments([0, 12, 0], [0, 12, -20], 60, 1, roots, droneId).dashed
+    .filter((_, i) => i % 2 === 1);
+  assert.equal(ends("B").length, 2);
+  assert.ok(ends("B").every(point => point[1] === 0));
+  assert.equal(ends("A").length, 4);
+  ends("A").forEach(point => close(point[2], -6));
+  parent.visible = false;
+  assert.ok(ends("A").every(point => point[1] === 0));
 });
 
 test("ground-truth pose: target at principal point, up is -v, right is +u", () => {
@@ -114,6 +194,16 @@ test("capture package: frames, deterministic noise, COLMAP text", () => {
   assert.equal(a.capture.frames.length, p.viewpoints.length);
   assert.equal(a.capture.frames[0].file, "images/0001.jpg");
   assert.equal(a.groundTruth.frames.length, a.capture.frames.length);
+  const otherGps = buildCapturePackage(p, {
+    ...DEFAULT_CAPTURE, gpsNoise: { ...DEFAULT_CAPTURE.gpsNoise, seed: DEFAULT_CAPTURE.gpsNoise.seed + 1 },
+  }, meta);
+  assert.notDeepEqual(a.capture.frames[0].position, otherGps.capture.frames[0].position);
+  for (const [i, f] of a.frames.entries()) {
+    const aim = new Vector3(...f.viewpoint.target).sub(new Vector3(...f.viewpoint.position)).normalize();
+    const axis = a.capture.frames[i].plannedDirectionEnu;
+    appToEnu(aim.toArray()).forEach((v, j) => close(axis[j], v));
+    assert.deepEqual(axis, otherGps.capture.frames[i].plannedDirectionEnu);
+  }
   // Priors are noisy but close: horizontal sigma 1.5 m, vertical 3 m.
   const errors = a.capture.frames.map((f, i) => {
     const c = a.groundTruth.frames[i].center;

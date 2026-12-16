@@ -11,7 +11,8 @@ The built-in example can demonstrate the module independently. File management, 
 1. Open the built-in example project.
 2. Select **Preview** using the bottom toolbar.
 3. Select **Play Flight Path** on the playback bar.
-4. Use the timeline to seek, select a playback speed, or switch to the drone camera view to inspect the sequence.
+4. Use the selector above the live camera inset to switch aircraft while keeping the scene overview. Each camera follows its aircraft's position, look-at target, and vertical field of view.
+5. For a larger view, open the viewport menu at the upper right and choose the aircraft's camera. Select **Perspective** to return to the overview. Switching cameras preserves the current time and playback state.
 
 The available playback speeds are **0.5×, 1×, 1.5×, 2×, and 3×**. Seeking pauses playback at the selected position. **Reset to Start** returns the timeline to zero and leaves playback paused. **Exit Preview** stops playback, resets progress, and restores the perspective view if the drone camera view is active.
 
@@ -53,7 +54,7 @@ Launch the browser preview with `npm run dev:web`, or launch the Electron applic
 | Timeline seeking | Drag the progress slider during playback. | Playback pauses, and the displayed time and drone positions update to the selected point. |
 | Reset | Select Reset to Start. | Progress returns to zero and playback remains paused. |
 | Playback speed | Select each supported speed while playing. | The rate of progress changes without resetting the current timeline position. |
-| Drone camera | Switch to the drone camera view during preview. | The camera follows the selected drone's interpolated position and target. |
+| Drone cameras | Switch aircraft in the inset, open that camera from the viewport menu, and seek while paused. | Both views show the chosen aircraft's first-person perspective at the same timeline position. |
 | Keyboard control | Press Space while preview is active and focus is outside inputs, dialogs, and menus. | Playback toggles between playing and paused. |
 | Completion and replay | Allow playback to finish, then start playback again. | Playback pauses at the end and restarts from zero on the next play action. |
 | Exit preview | Select Exit Preview on the playback bar. | Playback stops and progress resets to zero. An active drone camera view returns to the perspective view. |

@@ -17,10 +17,12 @@ contextBridge.exposeInMainWorld("p15Desktop", {
   recentProjects: () => invoke("p15:recent-list"),
   removeRecent: (id) => invoke("p15:recent-remove", id),
   captureBegin: (name) => invoke("p15:capture-begin", name),
+  captureReuse: (token, request) => invoke("p15:capture-reuse", token, request),
   captureWrite: (token, path, bytes) => invoke("p15:capture-write", token, path, bytes),
   captureEnd: (token, reveal, completed) => invoke("p15:capture-end", token, reveal, completed),
   captureCapabilities: () => invoke("p15:capture-capabilities"),
   capturePlan: (request) => invoke("p15:capture-plan", request),
+  captureGapPlan: (request) => invoke("p15:capture-gap-plan", request),
   captureReconstruct: (token) => invoke("p15:capture-reconstruct", token),
   onCommand: (callback) => {
     const listener = (_event, command) => callback(command);

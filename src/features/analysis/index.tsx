@@ -58,7 +58,7 @@ export function AnalysisPanel({ filesAvailable, openFile }: AnalysisPanelProps) 
     <div className="analysis-table"><table>
       <thead><tr><th>无人机</th><th>拍摄点</th><th>航线长度 (m)</th><th>时长 (s)</th></tr></thead>
       <tbody>{result.routes.map((route) => <tr key={route.id}><th scope="row">{route.name}</th><td>{route.count}</td>
-        <td>{route.distance.toFixed(1)}</td><td>{route.count ? route.duration.toFixed(1) : "—"}</td></tr>)}</tbody>
+        <td>{route.distance.toFixed(1)}</td><td>{route.duration || route.count ? route.duration.toFixed(1) : "—"}</td></tr>)}</tbody>
     </table></div>
     {!result.routes.length && <p>请先在场景中添加无人机。</p>}
     <label className="analysis-threshold">模拟间距提示阈值 (m)
@@ -69,7 +69,7 @@ export function AnalysisPanel({ filesAvailable, openFile }: AnalysisPanelProps) 
       <thead><tr><th>无人机组合</th><th>最近间距 (m)</th><th>时刻 (s)</th><th>模拟提示</th></tr></thead>
       <tbody>{result.pairs.map((pair) => <tr key={pair.id}><th scope="row">{pair.a} / {pair.b}</th>
         <td>{pair.distance.toFixed(2)}</td><td>{pair.time.toFixed(1)}</td><td>{pair.distance < threshold ? "低于阈值" : "未低于阈值"}</td></tr>)}</tbody>
-    </table></div> : <p>至少两架无人机各有一个拍摄点，才能比较间距。</p>}
+    </table></div> : <p>至少两架无人机各有一条航线，才能比较间距。</p>}
     <p className="analysis-note">{result.timed ? "使用方案时间" : "使用模拟时间（相邻拍摄点间隔 6 秒）"}。按直线插值计算，只用于场景分析。</p>
   </section>;
 }

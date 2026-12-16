@@ -3,6 +3,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { useEditor } from "./core/editor";
+import { supportsTransform } from "./core/transform";
 import {
   clearTiming,
   reorderPoint,
@@ -56,6 +57,7 @@ function MenuItem({
 }
 export function App() {
   const e = useEditor();
+  const [viewport, setViewport] = useState<HTMLElement | null>(null);
   useEffect(() => {
     document.title = `${e.project.name} — ${productName}`;
   }, [e.project.name]);
@@ -153,8 +155,7 @@ export function App() {
         k: "scale",
       };
       if (keys[ev.key.toLowerCase()] && !e.candidate) {
-        if ((keys[ev.key.toLowerCase()] === "rotate" && e.selection?.type === "viewpoint") ||
-            (keys[ev.key.toLowerCase()] === "scale" && e.selection?.type !== "model")) return;
+        if (!supportsTransform(e.selection, keys[ev.key.toLowerCase()], e.project)) return;
         if (!manualControls && keys[ev.key.toLowerCase()] !== "select") return;
         if (e.view === "drone") e.setView("perspective");
         e.setTool(keys[ev.key.toLowerCase()]);
@@ -192,7 +193,6 @@ export function App() {
     ["top", "俯视"],
     ["side", "侧视"],
     ["front", "正视"],
-    ["drone", "无人机相机"],
   ];
   const objectRow = (
     selection: NonNullable<Selection>,
@@ -635,7 +635,7 @@ export function App() {
                 </div>
               </div>
             )}
-            <CapturePanel hidden={tab !== "capture"} onCloud={importCloud} hasCloud={hasCloud} sparsePanel={(primaryImport) => (
+            <CapturePanel viewport={viewport} hidden={tab !== "capture"} onCloud={importCloud} hasCloud={hasCloud} sparsePanel={(primaryImport) => (
               <SparseCloudPanel clouds={clouds} active={activeCloud} hasReference={!!e.reconstruction?.reference} onSelect={setActiveCloud} primaryImport={primaryImport}
                 onImport={importCloud}
                 onRemove={() => {
@@ -655,6 +655,7 @@ export function App() {
             </div>
           </aside>
         <section
+          ref={setViewport}
           className={
             "viewport " +
             (e.tool === "point" || e.tool === "target" ? "crosshair" : "")
@@ -678,7 +679,7 @@ export function App() {
             <Dropdown.Root>
               <Dropdown.Trigger asChild>
                 <button className="view-menu">
-                  {views.find((v) => v[0] === e.view)?.[1]}
+                  {e.view === "drone" ? `${e.cameraDrone?.name} 相机` : views.find(v => v[0] === e.view)?.[1]}
                   <Icon name="down" size={12} />
                 </button>
               </Dropdown.Trigger>
@@ -687,18 +688,23 @@ export function App() {
                   {views.map(([view, label]) => (
                     <MenuItem
                       key={view}
-                      icon={view === "drone" ? "camera" : "cube"}
-                      disabled={view === "drone" && !e.project.drones.length}
-                      onSelect={() => {
-                        e.setView(view);
-                        if (playback && view === "drone" && e.selection?.type !== "viewpoint") e.setPreview(true);
-                      }}
+                      icon="cube"
+                      onSelect={() => e.setView(view)}
                     >
                       {label}
                     </MenuItem>
                   ))}
+                  {e.project.drones.length > 0 && <Dropdown.Separator className="menu-separator" />}
+                  {e.project.drones.map(drone => (
+                    <MenuItem key={drone.id} icon="camera" onSelect={() => {
+                      const shot = e.selection?.type === "viewpoint" && e.project.viewpoints.find(v => v.id === e.selection?.id);
+                      if (playback && (!shot || shot.droneId !== drone.id)) e.setPreview(true);
+                      e.setCameraDroneId(drone.id);
+                      e.setView("drone");
+                    }}>{drone.name} 相机</MenuItem>
+                  ))}
                   <Dropdown.Separator className="menu-separator" />
-                  <MenuItem icon="target" onSelect={e.focus}>
+                  <MenuItem icon="target" onSelect={e.focus} disabled={e.view === "drone"}>
                     聚焦选中对象
                   </MenuItem>
                 </Dropdown.Content>
@@ -750,21 +756,21 @@ export function App() {
               label="移动 M"
               active={e.tool === "translate" && !e.preview}
               onClick={() => chooseTool("translate")}
-              disabled={locked}
+              disabled={locked || !supportsTransform(e.selection, "translate", e.project)}
             />
             <ToolButton
               icon="rotate"
               label="旋转 R"
               active={e.tool === "rotate" && !e.preview}
               onClick={() => chooseTool("rotate")}
-              disabled={locked || e.selection?.type === "viewpoint"}
+              disabled={locked || !supportsTransform(e.selection, "rotate", e.project)}
             />
             <ToolButton
               icon="scale"
               label="缩放 K"
               active={e.tool === "scale" && !e.preview}
               onClick={() => chooseTool("scale")}
-              disabled={locked || e.selection?.type !== "model"}
+              disabled={locked || !supportsTransform(e.selection, "scale", e.project)}
             />
             <div className="toolbar-divider" />
             <Dropdown.Root>
