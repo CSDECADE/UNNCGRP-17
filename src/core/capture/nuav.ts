@@ -90,7 +90,7 @@ function readCoverage(value: unknown): RouteCoverage | undefined {
 }
 
 function applyFleetRoute(project: Project, data: Record<string, unknown>, frame: BuildingFrame, expected?: PlannerFlight[],
-  keepFixedShots = false): Project {
+  keepFixedShots = false, allowInfill = false): Project {
   if (frame.upAxis !== "z") throw new UserInputError("v2 规划文件使用 Z 轴朝上坐标。");
   const count = data.droneCount;
   if ((count !== 1 && count !== 2) || !Array.isArray(data.drones) || data.drones.length !== count ||
@@ -118,7 +118,9 @@ function applyFleetRoute(project: Project, data: Record<string, unknown>, frame:
     const drone = project.drones[i] ?? makeDrone(i + 1);
     const fixed = keepFixedShots ? project.viewpoints.filter(v => v.droneId === drone.id) : undefined;
     const shots = route.shots.map(record);
-    if (fixed && fixed.length !== shots.length) return invalid();
+    const added = allowInfill ? shots.filter(s => s.supplemental === true).length : 0;
+    if (fixed && fixed.length + added !== shots.length) return invalid();
+    let originalIndex = 0;
     const flightPath: FlightPoint[] = [];
     let shotIndex = 0, time = 0;
     let direction: Vec3 = [0, 0, -1];
@@ -142,7 +144,9 @@ function applyFleetRoute(project: Project, data: Record<string, unknown>, frame:
             typeof shot.shotTime_s !== "number" || !Number.isFinite(shot.shotTime_s) || shot.shotTime_s < 0) return invalid();
         dwell = shot.shotTime_s;
         target = shotTarget(raw, shot, frame);
-        const original = fixed?.[shotIndex - 1];
+        const supplemental = shot.supplemental === true;
+        if (fixed && supplemental && !allowInfill) return invalid();
+        const original = fixed && !supplemental ? fixed[originalIndex++] : undefined;
         if (original) {
           if (!samePosition(position, original.position) || !samePosition(target, original.target)) return invalid();
           position = original.position;
@@ -150,7 +154,7 @@ function applyFleetRoute(project: Project, data: Record<string, unknown>, frame:
         }
         direction = target.map((n,k) => n - position[k]) as Vec3;
         viewpoints.push(original ? { ...original, time } :
-          { id: uid(), droneId: drone.id, name: `拍摄点 ${shotIndex}`, position, target, time });
+          { id: uid(), droneId: drone.id, name: `${supplemental ? "补拍点" : "拍摄点"} ${shotIndex}`, position, target, time });
       } else if (node.shot !== 0) return invalid();
       if (previous && previous.time === time) flightPath.pop();
       flightPath.push({ position, target, time });
@@ -159,10 +163,15 @@ function applyFleetRoute(project: Project, data: Record<string, unknown>, frame:
         flightPath.push({ position, target, time });
       }
     }
-    if (shotIndex !== shots.length) return invalid();
+    if (shotIndex !== shots.length || (fixed && originalIndex !== fixed.length)) return invalid();
     return { ...drone, position: flightPath[0].position, fov: keepFixedShots ? drone.fov : fov, flightPath };
   });
   if (keepFixedShots) {
+    if (allowInfill && viewpoints.length !== project.viewpoints.length) {
+      const report = record(data.infill);
+      if (report.shots !== viewpoints.length - project.viewpoints.length) return invalid();
+      return validateProject({ ...project, drones, viewpoints, reportedCoverage: undefined });
+    }
     const byId = new Map(viewpoints.map(v => [v.id, v]));
     return validateProject({ ...project, drones, viewpoints: project.viewpoints.map(v => byId.get(v.id)), reportedCoverage: undefined });
   }
@@ -170,9 +179,9 @@ function applyFleetRoute(project: Project, data: Record<string, unknown>, frame:
     reportedCoverage: readCoverage(data.coverage) });
 }
 
-export function fixedShotRequest(project: Project) {
+export function fixedShotRequest(project: Project, purpose: "check" | "infill" = "check") {
   const plan = project.capturePlan;
-  if (typeof plan !== "object" || plan.fixedCheck !== "pending" || plan.flights?.length !== project.drones.length)
+  if (typeof plan !== "object" || (purpose === "check" && plan.fixedCheck !== "pending") || plan.flights?.length !== project.drones.length)
     throw new UserInputError("航线缺少原始终点，请先计算规划航线。");
   return { flights: plan.flights.map(f => ({ start: appToEnu(f.start), goal: appToEnu(f.goal) })),
     fixedShots: project.drones.map(d => project.viewpoints.filter(v => v.droneId === d.id)
@@ -180,12 +189,12 @@ export function fixedShotRequest(project: Project) {
     coverage: plan.coverageGoal ?? 1, demoLimits: plan.demoLimits ?? false };
 }
 
-export function applyFixedShotResult(project: Project, raw: unknown, expected: PlannerFlight[]): Project {
+export function applyFixedShotResult(project: Project, raw: unknown, expected: PlannerFlight[], purpose: "check" | "infill" = "check"): Project {
   const data = record(raw), plan = project.capturePlan;
   if (data.fixedShots !== true || data.format !== "drone-coverage-path-nuav/v2" || typeof plan !== "object") return invalid();
   const coverage = readCoverage(data.coverage);
   if (coverage?.targetMet === undefined) return invalid();
-  const next = applyFleetRoute(project, data, plannerWorld, expected, true);
+  const next = applyFleetRoute(project, data, plannerWorld, expected, true, purpose === "infill");
   return { ...next, capturePlan: { ...plan, edited: false, fixedCheck: { ...coverage, targetMet: coverage.targetMet } } };
 }
 

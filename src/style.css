@@ -1705,6 +1705,15 @@ select {
   border-bottom: 1px solid var(--line);
   padding-bottom: 8px;
 }
+.capture-cloud .pose-warning {
+  color: #edb86a;
+}
+.pose-quality ul {
+  max-height: 12rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding-left: 1.25rem;
+}
 .capture-settings summary {
   width: fit-content;
   padding: 6px 0;

@@ -11,6 +11,7 @@ const actions: Record<FileOperation, string> = {
 const reasons: Record<string, string> = {
   TOO_LARGE: "文件超过 5 MB，请选择较小的文件。",
   INVALID_JSON: "文件内容无法识别，请选择完整的 JSON 文件。",
+  CAPTURE_MISMATCH: "原照片包的机位、相机或参考场景与当前项目不匹配。",
   INVALID_PACKAGE: "文件不是有效的 .aeproj 项目包。",
   NOT_FILE: "请选择文件，而不是文件夹。",
   NOT_FOUND: "找不到文件或文件夹，请重新选择位置。",

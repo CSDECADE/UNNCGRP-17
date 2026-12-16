@@ -5,7 +5,8 @@ import { centredOffset, meshAsset, type ReconstructionSetup } from "../core/reco
 import { activePartOffsets, activePartTransforms } from "../core/capture/buildingPlacement";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { applyRoute, DEFAULT_ORBIT, orbitShots, type OrbitOptions } from "../core/capture/orbit";
-import { applyNuavCaptureRoute, plannerWorld, type PlannerFlight } from "../core/capture/nuav";
+import { capturePlanStatus } from "../core/capture/planStatus";
+import { applyFixedShotResult, fixedShotRequest, applyNuavCaptureRoute, plannerWorld, type PlannerFlight } from "../core/capture/nuav";
 import { appToEnu, captureFrames } from "../core/capture/format";
 import { parseSparseCloud, type SparseCloud } from "../core/capture/sparseCloud";
 import type { PartOffsets, PartTransforms, Project, Vec3 } from "../core/types";
@@ -84,13 +85,16 @@ export function CapturePanel({ hidden, viewport, hasCloud, sparsePanel, onCloud 
   const update = (fn: (r: ReconstructionSetup) => ReconstructionSetup) => e.setReconstruction(fn);
 
   const desktop = window.p15Desktop;
-  const [capabilities, setCapabilities] = useState({ plan: false, sparse: false });
+  const [capabilities, setCapabilities] = useState({ plan: false, sparse: false, gapPlan: false });
   const [job, setJob] = useState<"plan" | "capture" | "sparse" | null>(null);
   const fixed = useFixedShotReplan(e, capabilities.plan, job !== null);
   const [requestedCount, setRequestedCount] = useState(2);
   const [endpoints, setEndpoints] = useState<Record<string, Partial<PlannerFlight>>>({});
   const [fileWorld, setFileWorld] = useState(false);
   const [coverage, setCoverage] = useState(100);
+  const [infillSeconds, setInfillSeconds] = useState(60);
+  const [gapLimit, setGapLimit] = useState(3);
+  const [analysis, setAnalysis] = useState<{ signature: string; text: string } | null>(null);
   const [demoLimits, setDemoLimits] = useState(false);
   const [ready, setReady] = useState<{ token?: string; signature: string; count: number } | null>(null);
   const [registered, setRegistered] = useState<{ token: string; images: number; total: number } | null>(null);
@@ -98,7 +102,8 @@ export function CapturePanel({ hidden, viewport, hasCloud, sparsePanel, onCloud 
     const session = e.exportSession();
     return captureSignature(session.history.present.project, session.reconstruction);
   };
-  const savedSignature = useMemo(() => ready && captureSignature(e.committedProject, r), [ready, e.committedProject, r]);
+  const savedSignature = useMemo(() => (ready || analysis) && captureSignature(e.committedProject, r), [ready, analysis, e.committedProject, r]);
+  const gapNotice = analysis && analysis.signature === savedSignature ? analysis.text : "";
   const currentCapture = ready?.signature === savedSignature ? ready : null;
   const aircraftCount = Math.max(Math.min(e.project.drones.length, 2), requestedCount);
   const flights = Array.from({ length: aircraftCount }, (_, i) => {
@@ -117,7 +122,7 @@ export function CapturePanel({ hidden, viewport, hasCloud, sparsePanel, onCloud 
     void window.p15Desktop?.captureCapabilities?.().then(setCapabilities).catch(console.error);
   }, []);
 
-  async function computeRoute() {
+  async function computeRoute(keepExisting = false, fromCloud = false) {
     if (!desktop || !r?.proxy || job || e.project.drones.length > 2) return;
     setError("");
     setJob("plan");
@@ -126,15 +131,51 @@ export function CapturePanel({ hidden, viewport, hasCloud, sparsePanel, onCloud 
     try {
       const mesh = await loadGlb(r.proxy);
       const obj = plannerObj(mesh, r.frame, partOffsets, partTransforms);
-      const requested = flights.map(({ start, goal }) => ({ start: appToEnu(start), goal: appToEnu(goal) }));
-      const result = await desktop.capturePlan({ obj, flights: requested, coverage: coverage / 100, demoLimits });
-      if (result.error || !result.text) throw new Error(result.error ?? "规划器没有返回航线。");
+      const fixedRequest = keepExisting ? fixedShotRequest(original, "infill") : undefined;
+      const requested = fixedRequest?.flights ?? flights.map(({ start, goal }) => ({ start: appToEnu(start), goal: appToEnu(goal) }));
+      const request = { obj, flights: requested, coverage: coverage / 100, demoLimits, infillSeconds,
+        ...fixedRequest, ...(fixedRequest && { fleetFovFloor: Math.min(...original.drones.map(d => d.fov)) }) };
+      const result: Awaited<ReturnType<typeof desktop.captureGapPlan>> = fromCloud
+        ? await desktop.captureGapPlan({ ...request, gapCapture: { width: r.capture.width, height: r.capture.height, maxShots: gapLimit } })
+        : await desktop.capturePlan(request);
+      if (result.canceled) return;
       if (signature() !== snapshot || e.readProject() !== original) throw new Error("场景已更改，请重新计算航线。");
-      const next = applyNuavCaptureRoute(original, JSON.parse(result.text), plannerWorld, requested);
+      const region = result.gaps?.scoped === undefined ? "" : `指定区域内有 ${result.gaps.scoped} 个，已启用原照片特征评分。`;
+      const scan = result.gaps ? `已检查 ${result.gaps.cells} 个表面米格，发现 ${result.gaps.missing} 个缺格。${region}提交 ${result.gaps.submitted} 个。` : "";
+      if (scan) setAnalysis({signature: snapshot, text: scan});
+      if (!result.error && result.gaps?.submitted === 0) { e.setMessage(scan); return; }
+      if (result.error || !result.text) throw new Error(result.error ?? "规划器没有返回航线。");
+      const route = JSON.parse(result.text);
+      if (fixedRequest) {
+        const next = applyFixedShotResult(original, route, requested, "infill");
+        if (!route.infill?.shots) {
+          if (scan) setAnalysis({signature: snapshot, text: scan + "当前限制内未找到可加入的补拍机位。"});
+          e.setMessage(route.coverage?.targetMet ? "当前预算内未找到可增加多视角覆盖的补拍机位。" : "当前航线未达到原覆盖目标，请先重新规划。");
+          return;
+        }
+        if (typeof next.capturePlan === "object") {
+          const oldIds = new Set(original.viewpoints.map(v => v.id));
+          if (fromCloud) next.capturePlan.gapShots = next.viewpoints.filter(v => !oldIds.has(v.id)).map(v => v.id);
+          else delete next.capturePlan.gapShots;
+        }
+        const paired = route.infill.pairActions;
+        const pairNote = fromCloud && Number.isInteger(paired) && paired > 0 ? `（含 ${paired} 组双机位）` : "";
+        const summary = `保留 ${original.viewpoints.length} 个原机位，新增 ${route.infill.shots} 个补拍点${pairNote}，增加 ${route.infill.added_s.toFixed(2)} 秒。`;
+        setAnalysis(scan ? {signature: captureSignature(next, r), text: scan + summary} : null);
+        e.commit(next, false, fromCloud ? "根据重建缺格补拍" : "自动补拍");
+        e.setMessage(summary);
+        goTo("photos");
+        return;
+      }
+      setAnalysis(null);
+      const next = applyNuavCaptureRoute(original, route, plannerWorld, requested);
       e.commit({ ...next, capturePlan: { proxySha256: r.proxy.sha256, upAxis: r.frame.upAxis, offset: r.frame.offset,
         ...(partOffsets && { partOffsets }), ...(partTransforms && { partTransforms }), coverageGoal: coverage / 100, demoLimits, flights: flights.map(({ start, goal }) => ({ start, goal })) } },
         false, "计算采集航线");
-      e.setMessage(`航线已生成 · ${next.viewpoints.length} 个拍摄点`);
+      const multiView = next.reportedCoverage?.multiView;
+      const shotCount = `${next.viewpoints.length} 个拍摄点` + (route.infill ? `（含 ${route.infill.shots} 个补拍点）` : "");
+      const viewSummary = multiView ? ` · 多视角覆盖率 ${coveragePercent(multiView.ratio)}` : "";
+      e.setMessage(`航线已生成 · ${shotCount}${viewSummary}`);
       setEndpoints({});
       goTo("photos");
     } catch (err) {
@@ -221,7 +262,7 @@ export function CapturePanel({ hidden, viewport, hasCloud, sparsePanel, onCloud 
       setError(err instanceof SyntaxError ? "无法读取规划 JSON。" : err instanceof Error ? err.message : "无法导入规划结果。");
     }
   }
-  async function runCapture() {
+  async function runCapture(useOriginal = false) {
     if (!r || job) return;
     setError("");
     setJob("capture");
@@ -230,7 +271,7 @@ export function CapturePanel({ hidden, viewport, hasCloud, sparsePanel, onCloud 
     const controller = new AbortController();
     abort.current = controller;
     try {
-      const result = await exportCapture(e.committedProject, r, setProgress, controller.signal, capabilities.sparse ? (value) => { token = value; } : undefined);
+      const result = await exportCapture(e.committedProject, r, setProgress, controller.signal, capabilities.sparse ? (value) => { token = value; } : undefined, useOriginal ? gapShots : undefined);
       if (result) {
         setReady({ token, signature: snapshot, count: frames });
         if (token) goTo("result");
@@ -263,6 +304,14 @@ export function CapturePanel({ hidden, viewport, hasCloud, sparsePanel, onCloud 
   const rebuilt = !!registered && registered.token === currentCapture?.token;
   const readyToRebuild = capabilities.sparse && !!currentCapture?.token;
   const plan = e.committedProject.capturePlan;
+  const computed = typeof plan === "object" && plan.flights && capturePlanStatus(e.committedProject, r) === "computed";
+  const gapShots = computed && typeof plan === "object" ? plan.gapShots : undefined;
+  const gapAction = capabilities.gapPlan && canPlan && computed && frames > 0 && <div>
+    <NumberField label="缺格补拍上限" unit="张" value={gapLimit} min={1} max={400} disabled={blocked} onChange={n => setGapLimit(Math.round(n))} />
+    <button className="secondary-button full" disabled={blocked || infillSeconds <= 0}
+      onClick={() => void computeRoute(true, true)}>根据重建缺口补拍</button>
+    <p className="note">选择与当前白模对齐的完整 ENU 稠密 PLY。使用航线设置中的额外预算（{infillSeconds} 秒）。</p>
+  </div>;
   const checked = typeof plan === "object" && typeof plan.fixedCheck === "object" ? plan.fixedCheck : null;
 
   useEffect(() => {
@@ -413,11 +462,19 @@ export function CapturePanel({ hidden, viewport, hasCloud, sparsePanel, onCloud 
                     }} />)}
                 </fieldset>)}
               </div>)}
-              <NumberField label="覆盖率" unit="%" value={coverage} min={1} max={100} disabled={blocked} onChange={setCoverage} />
+              <NumberField label="基础覆盖目标" unit="%" value={coverage} min={1} max={100} disabled={blocked} onChange={setCoverage} />
+              <NumberField label="额外补拍预算" unit="s" value={infillSeconds} min={0} max={Number.MAX_SAFE_INTEGER}
+                disabled={blocked} onChange={setInfillSeconds} />
+              <p className="note">规划时会增加多角度拍摄。预算按所有无人机新增的飞行和拍摄时间合计，设为 0 秒仅规划基础覆盖。</p>
+              {canPlan && frames > 0 && typeof plan === "object" && plan.flights && capturePlanStatus(e.committedProject, r) === "computed" &&
+                <button className="secondary-button full" disabled={blocked || infillSeconds <= 0}
+                  onClick={() => void computeRoute(true)}>保留现有机位并自动补拍</button>}
+              {gapAction}
+              {gapNotice && <p role="status" className="note">{gapNotice}</p>}
               <label className="check-row"><input type="checkbox" checked={demoLimits} disabled={blocked} onChange={(ev) => setDemoLimits(ev.target.checked)} />放宽转弯和爬升限制（仅仿真）</label>
               {e.project.drones.length > 2 && <p className="note">本次集成支持含零至两架无人机的项目。</p>}
               {canPlan && frames > 0 && <button className="secondary-button full" disabled={blocked}
-                onClick={() => void computeRoute()}>重新计算规划航线</button>}
+                onClick={() => void computeRoute()}>重新规划（替换现有机位）</button>}
             </>}
             <h4>环绕航线</h4>
             <div className="capture-fields">
@@ -468,12 +525,13 @@ export function CapturePanel({ hidden, viewport, hasCloud, sparsePanel, onCloud 
                 if (!r?.reference) goTo("model");
                 else if (!frames) goTo("route");
                 else if (currentCapture) goTo("result");
-                else void runCapture();
+                else void runCapture(!!gapShots?.length);
               }}>
               {job === "capture" ? "正在准备拍摄…" : !r?.reference ? "准备模型" : !frames ? "规划航线" :
-                currentCapture ? "继续重建" : "生成照片"}
+                currentCapture ? "继续重建" : gapShots?.length ? `复用原照片，仅拍新增 ${gapShots.length} 张` : "生成照片"}
             </button>
           )}
+          {gapNotice && <p role="status" className="note">{gapNotice}</p>}
           {cap && <details className="capture-settings">
             <summary>照片设置</summary>
             <div className="capture-fields">
@@ -484,12 +542,14 @@ export function CapturePanel({ hidden, viewport, hasCloud, sparsePanel, onCloud 
               <NumberField label="纬度" value={cap.origin.lat} min={-90} max={90} disabled={blocked} onChange={(n) => update((c) => ({ ...c, capture: { ...c.capture, origin: { ...c.capture.origin, lat: n } } }))} />
               <NumberField label="经度" value={cap.origin.lon} min={-180} max={180} disabled={blocked} onChange={(n) => update((c) => ({ ...c, capture: { ...c.capture, origin: { ...c.capture.origin, lon: n } } }))} />
             </div>
-            {currentCapture && <button className="secondary-button full" disabled={blocked}
-              onClick={() => void runCapture()}>重新生成照片</button>}
+            {(currentCapture || !!gapShots?.length) && <button className="secondary-button full" disabled={blocked}
+              onClick={() => void runCapture()}>重新生成全部照片</button>}
           </details>}
         </section>
 
         <section hidden={step !== "result"}>
+          {gapAction}
+          {gapNotice && <p role="status" className="note">{gapNotice}</p>}
           {!hasCloud && <p className="capture-caption">{readyToRebuild ? `${currentCapture?.count} 张照片已就绪。` :
             "导入已有点云，在画布中查看结果。"}</p>}
           {readyToRebuild && !hasCloud &&

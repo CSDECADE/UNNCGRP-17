@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -32,6 +32,19 @@ test("desktop bridge runs the fixed native planner with independent endpoints an
   });
   process.env.AERO_NUAV_EXE = executable;
   process.env.AERO_CAPTURE_JOBS = dir;
+  for (const [fixture, title] of [
+    ["infill-pixel-score", "target pixel score tracks projected area, framing and clipping"],
+    ["infill-track-score", "stable tracks must span the image, share a reference and accompany a visible gap"],
+    ["infill-pair-score", "a missing cell can need a pair, one complementary observation or no additional shot"],
+  ]) {
+    await t.test(title, () => {
+      const probe = join(dir, process.platform === "win32" ? fixture + ".exe" : fixture);
+      const build = spawnSync(compiler, ["-std=c99", `tests/fixtures/${fixture}.c`, "-lm", "-o", probe], { encoding: "utf8" });
+      assert.equal(build.status, 0, build.stderr);
+      const run = spawnSync(probe, [], { cwd: dir, encoding: "utf8" });
+      assert.equal(run.status, 0, run.stderr);
+    });
+  }
   const obj = await readFile(new URL("./fixtures/dual-buildings.obj", import.meta.url), "utf8");
   const flights: PlannerFlight[] = [{ start: [-44,-20,12], goal: [60,-20,12] }, { start: [-44,16,16], goal: [60,16,16] }];
   const result = await workflow.plan({ obj, flights, coverage: 1, demoLimits: false });
@@ -114,6 +127,107 @@ test("desktop bridge runs the fixed native planner with independent endpoints an
     wrong.drones[0].shots[0].axis = { x: -axis.x, y: -axis.y, z: -axis.z };
     assert.throws(() => applyFixedShotResult(pending, wrong, request.flights));
   });
+  await t.test("budgeted infill inserts only additional camera stops and preserves the validated baseline", async () => {
+    const baseline = { ...pending, viewpoints: scene.viewpoints };
+    const req = fixedShotRequest(baseline, "infill");
+    const run = async (infillSeconds: number) => {
+      const result = await workflow.plan({ ...req, obj, infillSeconds });
+      assert.ok(result.text, result.error);
+      return JSON.parse(result.text);
+    };
+    const unchanged = await run(0);
+    assert.equal(unchanged.infill, undefined);
+    const tiny = await run(0.001);
+    assert.equal(tiny.infill.shots, 0);
+    assert.deepEqual(tiny.drones, unchanged.drones);
+    const enlarged = await run(45);
+    assert.deepEqual(enlarged.params, unchanged.params);
+    assert.deepEqual(enlarged.coverageParams, unchanged.coverageParams);
+    assert.ok(enlarged.infill.shots > 0);
+    assert.ok(enlarged.infill.added_s <= 45.000001);
+    assert.ok(Math.abs(enlarged.metrics.timeSum_s - enlarged.infill.baseline_s - enlarged.infill.added_s) < 0.01);
+    assert.equal(enlarged.coverage.targetMet, true);
+    assert.ok(enlarged.coverage.multiViewCoveredSamples > unchanged.coverage.multiViewCoveredSamples);
+    assert.throws(() => applyFixedShotResult(baseline, enlarged, req.flights));
+    const next = applyFixedShotResult(baseline, enlarged, req.flights, "infill");
+    const oldIds = new Set(baseline.viewpoints.map(v => v.id));
+    const originals = next.viewpoints.filter(v => oldIds.has(v.id));
+    const geometry = ({ time, ...v }: typeof originals[number]) => v;
+    assert.deepEqual(originals.map(geometry), baseline.viewpoints.map(geometry));
+    assert.equal(captureFrames(next).frames.length, baseline.viewpoints.length + enlarged.infill.shots);
+    assert.deepEqual(next.drones.map(d => d.fov), baseline.drones.map(d => d.fov));
+    assert.ok(Math.abs(timing(next).duration - enlarged.metrics.makespan_s) < 0.02);
+    assert.deepEqual(validateProject(JSON.parse(JSON.stringify(next))), next);
+    assert.ok((await workflow.plan({ ...req, obj, infillSeconds: -1 })).error);
+  });
+
+  await t.test("new route planning can opt into infill without changing its baseline or coverage target", async () => {
+    const response = await workflow.plan({ obj, flights, coverage: 1, infillSeconds: 25 });
+    assert.ok(response.text, response.error);
+    const result = JSON.parse(response.text);
+    assert.ok(result.infill.shots > 0);
+    assert.ok(Math.abs(result.infill.baseline_s - raw.metrics.timeSum_s) < 0.01);
+    assert.ok(result.infill.added_s <= 25.000001);
+    assert.deepEqual(result.params, raw.params);
+    assert.equal(result.coverage.targetMet, true);
+    assert.ok(result.coverage.multiViewCoveredSamples > raw.coverage.multiViewCoveredSamples);
+    for (const [i, drone] of result.drones.entries()) {
+      const pose = (s: {x: number; y: number; z: number; axis: unknown}) => [s.x, s.y, s.z, s.axis];
+      assert.deepEqual(drone.shots.filter((s: { supplemental?: boolean }) => !s.supplemental).map(pose), raw.drones[i].shots.map(pose));
+    }
+  });
+  await t.test("targeted infill respects visibility, the extra photo cap and the time budget", async () => {
+    const fixed = join(dir, "original-shots.txt"), targets = join(dir, "surface-targets.txt");
+    const output = join(dir, "targeted-route.json");
+    const baseline = { ...pending, viewpoints: scene.viewpoints };
+    const req = fixedShotRequest(baseline, "infill");
+    const rows = req.fixedShots.flatMap((shots, i) => shots.map(s =>
+      [i + 1, ...s.position, ...s.target, s.fov].join(" ")));
+    await writeFile(fixed, rows.join("\n") + "\n");
+    const args = ["tests/fixtures/dual-buildings.obj", "--drones", "2", "--fixed-shots", fixed,
+      "--infill-targets", targets, "--output", output, "--quiet",
+      ...req.flights.flatMap((f,i) => [`--start${i+1}`, f.start.join(","), `--goal${i+1}`, f.goal.join(",")])];
+    const run = (limit: string, seconds = "45") => spawnSync(executable,
+      [...args, "--infill-max-shots", limit, "--infill-seconds", seconds], { encoding: "utf8" });
+    await writeFile(targets, "16.5 25 2.5 0 1 0\n"); // Lower part of Building_B's north face.
+    let result = run("1");
+    assert.equal(result.status, 0, result.stderr);
+    const route = JSON.parse(await readFile(output, "utf8"));
+    assert.equal(route.infill.shots, 1);
+    assert.equal(route.infill.pairActions, 0);
+    await writeFile(targets, "16.5 25 2.5 0 1 0 19 100\n");
+    assert.equal(run("1").status, 0);
+    assert.deepEqual(JSON.parse(await readFile(output, "utf8")).drones, route.drones);
+    for (const suffix of ["19", "-1 100", "14.5 100", "51 50", "1 101", "1 3 extra",
+      "19 100\n16.5 25 3.5 0 1 0", "\n16.5 25 3.5 0 1 0 19 100"]) {
+      await writeFile(targets, `16.5 25 2.5 0 1 0 ${suffix}\n`);
+      assert.notEqual(run("1").status, 0, suffix);
+    }
+    await writeFile(targets, "16.5 25 2.5 0 1 0\n");
+    const explicitSize = spawnSync(executable, [...args, "--infill-max-shots", "1", "--infill-seconds", "45",
+      "--infill-width", "2048", "--infill-height", "1536"], { encoding: "utf8" });
+    assert.equal(explicitSize.status, 0, explicitSize.stderr);
+    assert.deepEqual(JSON.parse(await readFile(output, "utf8")).drones, route.drones);
+    for (const [flag,value] of [["--infill-width","0"],["--infill-height","300.5"]])
+      assert.notEqual(spawnSync(executable, [...args, "--infill-seconds", "45", flag, value]).status, 0);
+    assert.ok(route.infill.added_s <= 45);
+    assert.deepEqual(route.params, raw.params);
+    const fixedScene = applyFixedShotResult(baseline, route, req.flights, "infill");
+    assert.equal(fixedScene.viewpoints.length, scene.viewpoints.length + 1);
+    const originalIds = new Set(scene.viewpoints.map(v => v.id));
+    const added = fixedScene.viewpoints.find(v => !originalIds.has(v.id))!;
+    assert.ok(-added.position[2] > 25); // Camera observes the exposed side.
+    result = run("3", "0.001");
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(await readFile(output, "utf8")).infill.shots, 0);
+    await writeFile(targets, "10000 10000 2.5 0 1 0\n");
+    result = run("3");
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(await readFile(output, "utf8")).infill.shots, 0);
+    await writeFile(targets, "1 2 3 0 0 0\n");
+    assert.notEqual(run("1").status, 0);
+    assert.notEqual(run("1.5").status, 0);
+  });
   await t.test("fixed shots still reject a camera aimed straight down beyond the pitch limit", async () => {
     const invalid = structuredClone(request.fixedShots);
     const shot = invalid[0][1];
@@ -152,5 +266,11 @@ test("desktop bridge runs the fixed native planner with independent endpoints an
     assert.equal(raw.coverage.achievedRatio, 0);
     assert.equal(raw.coverage.multiViewCoverageRatio, 0);
     assert.equal(raw.coverage.targetMet, false);
+    const infill = await workflow.plan({ ...req, obj, infillSeconds: 30 });
+    assert.ok(infill.text, infill.error);
+    const incomplete = JSON.parse(infill.text);
+    assert.equal(incomplete.coverage.targetMet, false);
+    assert.equal(incomplete.infill, undefined);
+    assert.deepEqual(incomplete.drones, raw.drones);
   });
 });

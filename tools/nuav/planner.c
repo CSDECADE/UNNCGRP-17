@@ -44,6 +44,12 @@ typedef struct {
     /* --- 覆盖规划参数 --- */
     int    coverageEnabled;   /* 1=全覆盖+时间最短，0=原起终点时间最短 */
     double effectiveCoverageRatio; /* 有效采样点覆盖率要求 (0,1]，默认 1.0 */
+    const char *infillTargets;  /* Optional ENU surface samples for reconstruction infill. */
+    const char *infillTracks;   /* Stable sparse tracks in the same ENU frame as the proxy. */
+    int infillMaxShots;         /* Zero keeps the time-only budget. */
+    int infillWidth, infillHeight; /* Targeted infill uses the capture raster. */
+    double infillFov;          /* Guaranteed FOV for insertions into a fixed, mixed-camera fleet. */
+    double infillSeconds;      /* Additional fleet flight + exposure seconds for multi-view capture. */
     double coverFovDeg;       /* 相机圆锥全角（deg） */
     double coverPitchLimitDeg; /* 相机光轴相对水平面的最大俯仰角（deg） */
     double coverMaxRange;     /* 最大拍照距离（m） */
@@ -82,6 +88,11 @@ static Params default_params(void) {
     p.maxTurnDeg     = 60.0;
     p.coverageEnabled   = 1;
     p.effectiveCoverageRatio = 1.0;
+    p.infillTargets = NULL; p.infillTracks = NULL;
+    p.infillMaxShots = 0;
+    p.infillWidth = 2048; p.infillHeight = 1536;
+    p.infillFov = 120;
+    p.infillSeconds = 0;
     p.coverFovDeg       = 70.0;
     p.coverPitchLimitDeg = 30.0;
     p.coverMaxRange     = 80.0;
@@ -1276,11 +1287,19 @@ typedef struct {
 } ShotBuildingCoverage;
 
 typedef struct {
+    int fixedRow, sharedTracks, tiles, cells; /* One-based row in the ORIGINAL fixed route. */
+    Vec3 target;
+    double angleDeg;
+} DetailPartner;
+
+typedef struct {
     Vec3  start, goal;
     unsigned char *isShot;  
     int   waypointCount, shotCount, coveredSamples;
     Vec3  *shotPos, *shotAim;
     double *shotDist, *shotTime;
+    unsigned char *infill;
+    DetailPartner *partners;
     int   *shotCoverCount, *shotUnique, *shotIdxInPath;
     ShotBuildingCoverage **shotBuildingCoverage;
     int *shotBuildingCount;
@@ -1294,7 +1313,8 @@ typedef struct {
 } BuildingCoverage;
 
 typedef struct {
-    int    enabled, fixedShots, targetMet;
+    int    enabled, fixedShots, targetMet, infillShots, infillPairs;
+    double baselineSeconds;
     int    sampleCount, effectiveSampleCount, effectiveCoveredSamples;
     int    unionCovered, required, unreachable, overlap, multiViewCovered;
     int    droneCovered[MAX_DRONES];
@@ -1311,7 +1331,7 @@ typedef struct {
 static void drone_result_free(DroneResult *d) {
     if (d->shotBuildingCoverage)
         for (int i = 0; i < d->shotCount; i++) free(d->shotBuildingCoverage[i]);
-    free(d->isShot); free(d->shotPos); free(d->shotAim);
+    free(d->partners); free(d->infill); free(d->isShot); free(d->shotPos); free(d->shotAim);
     free(d->shotDist); free(d->shotTime);
     free(d->shotCoverCount); free(d->shotUnique); free(d->shotIdxInPath);
     free(d->shotBuildingCoverage); free(d->shotBuildingCount);
@@ -1329,8 +1349,9 @@ static void coverage_resultN_free(CoverNResult *c) {
 typedef struct { Vec3 p, n; int building; } Sample;
 typedef struct {
     Vec3 p, aim;
-    double dist, shotT;
-    int anchor, coverCount;
+    double dist, shotT, fixedFov;
+    int anchor, coverCount, infill;
+    DetailPartner partner;
     unsigned char *cover;   
 } View;
 
@@ -1553,7 +1574,17 @@ static int build_samples(Scene *sc, Params *p, CovWork *w) {
 }
 
 
-/* Use the same surface samples and visibility tests for generated and edited shots. */
+/* Both global coverage and local reconstruction requests use the same optical tests. */
+static int sees_sample(Scene *sc, const Params *p, const View *v, const Sample *sample,
+                       double cosHalf, double cosInc, Vec3 *direction, double *distance) {
+    Vec3 delta = v_sub(sample->p, v->p);
+    *distance = v_norm(delta);
+    if (*distance < 1e-6 || *distance > p->coverMaxRange) return 0;
+    *direction = v_mul(delta, 1.0 / *distance);
+    return v_dot(*direction, v->aim) >= cosHalf && v_dot(*direction, sample->n) <= -cosInc &&
+           !ray_blocked(&sc->bvh, v->p, *direction, *distance);
+}
+
 static int measure_view(Scene *sc, Params *p, CovWork *w, View *v, double fov) {
     double cosHalf = cos(fov * 0.5 * M_PI / 180.0);
     double cosInc = cos(p->coverIncidenceDeg * M_PI / 180.0);
@@ -1561,14 +1592,12 @@ static int measure_view(Scene *sc, Params *p, CovWork *w, View *v, double fov) {
     if (!v->cover) return 0;
     v->coverCount = 0;
     for (int si = 0; si < w->ns; si++) {
-        Vec3 delta = v_sub(w->s[si].p, v->p);
-        double length = v_norm(delta);
-        if (length < 1e-6 || length > p->coverMaxRange) continue;
-        Vec3 direction = v_mul(delta, 1.0 / length);
-        if (v_dot(direction, v->aim) < cosHalf || v_dot(direction, w->s[si].n) > -cosInc ||
-            ray_blocked(&sc->bvh, v->p, direction, length)) continue;
-        v->cover[si] = 1;
-        v->coverCount++;
+        Vec3 direction;
+        double distance;
+        if (sees_sample(sc, p, v, &w->s[si], cosHalf, cosInc, &direction, &distance)) {
+            v->cover[si] = 1;
+            v->coverCount++;
+        }
     }
     return 1;
 }
@@ -1659,9 +1688,10 @@ static int build_views(Scene *sc, Params *p, CovWork *w) {
                 };
                 if (!u64set_add(&seen, qhash(qv, 6))) continue;
                 View *v = &w->v[w->nv++];
+                v->partner = (DetailPartner){0};
                 v->p = vp; v->aim = aim; v->dist = d;
                 v->shotT = p->coverShotBase + p->coverShotRate * d;
-                v->anchor = ai; v->coverCount = 0; v->cover = NULL;
+                v->infill = 0; v->anchor = ai; v->coverCount = 0; v->cover = NULL;
             }
         }
     }
@@ -2107,10 +2137,9 @@ static int union_stats(CovWork *w, const Sol *s, unsigned char *cnt,
     return uni;
 }
 
-/* Final-route diagnostic. Compare rays at the sample, including shots from the same aircraft. */
+/* If this sample still lacks a qualifying pair, return its existing rays for infill scoring. */
 static int sample_has_multiple_views(const CovWork *w, const Sol *route, int si,
-                                     double cosAngle, double cosHalfAngle) {
-    Vec3 directions[MAX_DRONES * COV_MAX_SHOTS];
+                                     double cosAngle, double cosHalfAngle, Vec3 *directions, int *rayCount) {
     int count = 0;
     double minDot = 1.0;
     for (int k = 0; k < ND; k++) {
@@ -2126,6 +2155,7 @@ static int sample_has_multiple_views(const CovWork *w, const Sol *route, int si,
             directions[count++] = direction;
         }
     }
+    if (rayCount) *rayCount = count;
     // Rays strictly within half the threshold of the first ray cannot qualify as a pair.
     if (minDot > cosHalfAngle + 1e-12) return 0;
     for (int i = 1; i < count; i++)
@@ -2492,70 +2522,787 @@ static void local_searchN(CovWork *w, LegCache *lc, Vec3 starts[MAX_DRONES],
 
 
 
-static int check_solution_paths(Scene *sc, Params *p, CovWork *w, LegCache *lc,
-                                Vec3 starts[MAX_DRONES], Vec3 goals[MAX_DRONES],
-                                const Sol *s) {
-    int *keyIdx = (int *)malloc(sizeof(int) * (COV_MAX_SHOTS + 2));
-    int *nkRaw  = (int *)malloc(sizeof(int) * (COV_MAX_SHOTS + 2));
-    if (!keyIdx || !nkRaw) { free(keyIdx); free(nkRaw); return 0; }
-    int ok = 1;
-    for (int drone = 0; drone < ND && ok; drone++) {
-        Path raw = { NULL, 0 }, cand = { NULL, 0 }, rawCopy = { NULL, 0 };
-        int *newKey = NULL;
-        unsigned char *flag = NULL;
-        int cap = 0;
-        int chosen = 0;
-        keyIdx[0] = 0;
-        Vec3 prev = starts[drone];
-        for (int i = 0; i <= s->k[drone]; i++) {
-            Vec3 cur = i < s->k[drone] ? w->v[s->a[drone][i]].p : goals[drone];
-            Path leg;
-            if (!leg_path_copy(lc, prev, cur, &leg)) { free(leg.p); ok = 0; break; }
-            for (int j = (i == 0 ? 0 : 1); j < leg.n; j++) {
-                if (!path_append(&raw.p, &raw.n, &cap, leg.p[j])) { ok = 0; break; }
-            }
-            free(leg.p);
-            if (!ok) break;
-            if (i < s->k[drone]) keyIdx[i + 1] = raw.n - 1;
-            prev = cur;
+/* Assemble once by the same rules for candidate validation, budget accounting and export. */
+static int assemble_drone(LegCache *lc, const CovWork *w, Vec3 start, Vec3 goal,
+                          const int *order, int n, Path *result, unsigned char **flags,
+                          int *shotIdx, int *failedLeg) {
+    int keys[COV_MAX_SHOTS + 2] = {0}, cap = 0, *smoothKeys = NULL;
+    Path raw = {0}, smooth = {0};
+    Vec3 prev = start;
+    *failedLeg = 0;
+    for (int i = 0; i <= n; i++) {
+        Vec3 cur = i < n ? w->v[order[i]].p : goal;
+        Path leg;
+        if (!leg_path_copy(lc, prev, cur, &leg)) { *failedLeg = i + 1; goto done; }
+        for (int j = i ? 1 : 0; j < leg.n; j++) {
+            if (!path_append(&raw.p, &raw.n, &cap, leg.p[j])) { free(leg.p); goto done; }
         }
-        if (!ok) goto drone_done;
-        keyIdx[s->k[drone] + 1] = raw.n - 1;
-        if (raw.n < 2) { ok = 0; goto drone_done; }
-
-        cand = postprocess_coverage(sc, p, &raw, keyIdx, s->k[drone] + 2, &newKey);
-        rawCopy.p = (Vec3 *)malloc(sizeof(Vec3) * (size_t)raw.n);
-        if (!rawCopy.p) { ok = 0; goto drone_done; }
-        memcpy(rawCopy.p, raw.p, sizeof(Vec3) * (size_t)raw.n);
-        rawCopy.n = raw.n;
-        memcpy(nkRaw, keyIdx, sizeof(int) * (size_t)(s->k[drone] + 2));
-
-        if (cand.p && newKey) {
-            flag = (unsigned char *)calloc((size_t)cand.n, 1);
-            if (flag) {
-                for (int t = 1; t <= s->k[drone]; t++)
-                    if (newKey[t] >= 0 && newKey[t] < cand.n) flag[newKey[t]] = 1;
-                if (path_is_valid_coverage(sc, &cand, flag)) chosen = 1;
-            }
-            if (!chosen) { free(flag); flag = NULL; }
-        }
-        if (!chosen) {
-            flag = (unsigned char *)calloc((size_t)rawCopy.n, 1);
-            if (!flag) { ok = 0; goto drone_done; }
-            for (int t = 1; t <= s->k[drone]; t++)
-                if (nkRaw[t] >= 0 && nkRaw[t] < rawCopy.n) flag[nkRaw[t]] = 1;
-            if (path_is_valid_coverage(sc, &rawCopy, flag)) chosen = 2;
-        }
-        if (!chosen) ok = 0;
-drone_done:
-        free(flag); free(raw.p); free(cand.p); free(rawCopy.p); free(newKey);
+        free(leg.p);
+        keys[i + 1] = raw.n - 1;
+        prev = cur;
     }
-    free(keyIdx); free(nkRaw);
+    smooth = postprocess_coverage(lc->sc, &lc->sc->p, &raw, keys, n + 2, &smoothKeys);
+    for (int attempt = 0; attempt < 2; attempt++) {
+        Path *path = attempt ? &raw : &smooth;
+        const int *indices = attempt ? keys : smoothKeys;
+        if (!indices || !path->n) continue;
+        unsigned char *shotFlags = calloc((size_t)path->n, 1);
+        if (!shotFlags) goto done;
+        int marked = 0;
+        for (int i = 1; i <= n; i++) {
+            if (indices[i] < 0 || indices[i] >= path->n || shotFlags[indices[i]]) break;
+            shotFlags[indices[i]] = 1;
+            marked++;
+        }
+        if (marked == n && path_is_valid_coverage(lc->sc, path, shotFlags)) {
+            memcpy(shotIdx, indices + 1, sizeof(int) * (size_t)n);
+            *result = *path;
+            path->p = NULL;
+            *flags = shotFlags;
+            free(raw.p); free(smooth.p); free(smoothKeys);
+            return 1;
+        }
+        free(shotFlags);
+    }
+done:
+    free(raw.p); free(smooth.p); free(smoothKeys);
+    return 0;
+}
+
+static double validated_seconds(LegCache *lc, const CovWork *w, Vec3 start, Vec3 goal,
+                                const int *order, int n) {
+    Path path = {0};
+    unsigned char *flags = NULL;
+    int idx[COV_MAX_SHOTS], failedLeg;
+    if (!assemble_drone(lc, w, start, goal, order, n, &path, &flags, idx, &failedLeg)) return INF_DBL;
+    double time = 0;
+    for (int i = 0; i < n; i++) time += w->v[order[i]].shotT;
+    for (int i = 1; i < path.n; i++) time += sc_travel_time(lc->sc, path.p[i-1], path.p[i]);
+    free(flags); free(path.p);
+    return time;
+}
+
+static int check_solution_paths(CovWork *w, LegCache *lc, Vec3 *starts, Vec3 *goals, const Sol *s) {
+    for (int k = 0; k < ND; k++)
+        if (validated_seconds(lc, w, starts[k], goals[k], s->a[k], s->k[k]) >= INF_DBL) return 0;
+    return 1;
+}
+
+static void second_view_gains(const CovWork *w, const Sol *s, int candidateCount, double *gain) {
+    const double angle = COV_MULTI_VIEW_ANGLE_DEG * M_PI / 180;
+    const double threshold = cos(angle);
+    memset(gain, 0, sizeof(*gain) * (size_t)candidateCount);
+    for (int si = 0; si < w->ns; si++) {
+        Vec3 rays[MAX_DRONES * COV_MAX_SHOTS];
+        int n = 0;
+        if (sample_has_multiple_views(w, s, si, threshold, cos(angle / 2), rays, &n)) continue;
+        if (!n) continue;
+        for (int j = w->cStart[si]; j < w->cStart[si + 1]; j++) {
+            int vi = w->cList[j];
+            if (vi >= candidateCount || !w->v[vi].cover[si]) continue;
+            Vec3 ray = v_normalize(v_sub(w->v[vi].p, w->s[si].p));
+            for (int r = 0; r < n; r++)
+                if (v_dot(ray, rays[r]) <= threshold + 1e-12) { gain[vi]++; break; }
+        }
+    }
+}
+
+/* Only originally missing cells enter this objective. They do not change the
+   original coverage denominator, the fixed shots or the flight constraints. */
+typedef struct {
+    int matches, tiles, camera, cells;
+    Vec3 right, up;
+    double support, partnerScore;
+    DetailPartner partner;
+} TrackSupport;
+
+typedef struct {
+    Sample *samples;
+    float *weights, *detailPriority;
+    const TrackSupport *tracks;
+    int count, trackViews;
+} InfillTargets;
+
+/* Integrate projected pixel area over a 1 m square around the missing cell.
+   Midpoint quadrature also discounts the part outside the photograph. */
+static double target_pixel_gain(const Sample *cell, const View *view, Vec3 right, Vec3 up,
+                                double focal, int width, int height) {
+    const int divisions = 4;
+    Vec3 ref = fabs(cell->n.z) > .98 ? v3(0,-1,0) : v3(0,0,1);
+    Vec3 u = v_normalize(v_cross(cell->n, ref)), v = v_cross(cell->n, u);
+    Vec3 offset = v_sub(cell->p, view->p);
+    /* Perspective area Jacobian f² |offset · normal| / optical_depth³.
+       The numerator is constant on this planar patch. */
+    double numerator = focal * focal * fabs(v_dot(offset, cell->n));
+    double sum = 0;
+    for (int row = 0; row < divisions; row++) {
+        for (int col = 0; col < divisions; col++) {
+            Vec3 q = v_add(offset, v_add(v_mul(u, (col + .5) / divisions - .5),
+                                         v_mul(v, (row + .5) / divisions - .5)));
+            double depth = v_dot(q, view->aim);
+            if (depth <= 1e-6) continue;
+            double dx = focal * v_dot(q, right) / depth;
+            double dy = focal * v_dot(q, up) / depth;
+            double margin = 1 - fmax(fabs(dx) / (.5 * width), fabs(dy) / (.5 * height));
+            if (margin < 0) continue;
+            /* Full weight at the centre, one quarter at the frame boundary. */
+            sum += numerator / (depth * depth * depth) * (.25 + .75 * margin);
+        }
+    }
+    return sum / (divisions * divisions);
+}
+
+static int read_target_occupancy(InfillTargets *t, const char *columns) {
+    double filled, total;
+    char extra;
+    int fields = sscanf(columns, "%lf %lf %c", &filled, &total, &extra);
+    if (fields == EOF) return t->detailPriority == NULL;
+    if (fields != 2 || !(total >= 1 && total <= 100 && filled >= 0 && filled <= total) ||
+        total != floor(total) || filled != floor(filled)) return 0;
+    if (!t->count) t->detailPriority = calloc(COV_MAX_SAMPLES,sizeof(*t->detailPriority));
+    if (!t->detailPriority) return 0; /* Mixed six- and eight-column files are ambiguous. */
+    double deficit = fmax(0.,1.-2.*filled/total);
+    t->detailPriority[t->count] = (float)(total/100. * deficit * deficit);
+    return 1;
+}
+
+static int prepare_infill_targets(InfillTargets *t, Scene *sc, const CovWork *w,
+                                  const Sol *baseline, int candidates) {
+    const Params *p = &sc->p;
+    FILE *file = fopen(p->infillTargets, "r");
+    if (!file) { perror(p->infillTargets); return 0; }
+    t->samples = malloc(COV_MAX_SAMPLES * sizeof(*t->samples));
+    char line[512];
+    int valid = t->samples != NULL;
+    while (valid && fgets(line, sizeof(line), file)) {
+        Sample sample = {0};
+        int end = 0;
+        int fields = sscanf(line, "%lf %lf %lf %lf %lf %lf %n",
+                            &sample.p.x, &sample.p.y, &sample.p.z,
+                            &sample.n.x, &sample.n.y, &sample.n.z, &end);
+        double norm = v_norm(sample.n);
+        valid = fields == 6 && isfinite(v_norm(sample.p)) && isfinite(norm) &&
+                norm > 1e-9 && t->count < COV_MAX_SAMPLES && read_target_occupancy(t,line+end);
+        if (valid) {
+            sample.n = v_mul(sample.n, 1.0 / norm);
+            t->samples[t->count++] = sample;
+        }
+    }
+    valid = valid && !ferror(file) && t->count > 0;
+    fclose(file);
+    if (!valid) { fprintf(stderr, "Invalid ENU infill targets (expected x y z nx ny nz [filled total] per row)\n"); return 0; }
+    t->weights = calloc((size_t)t->count * (size_t)(w->nv ? w->nv : 1), sizeof(*t->weights));
+    if (!t->weights) return 0;
+    const double cosInc = cos(p->coverIncidenceDeg * M_PI / 180);
+    for (int vi = 0; vi < w->nv; vi++) {
+        const View *v = &w->v[vi];
+        double fov = vi < candidates ? fmin(p->coverFovDeg,p->infillFov) : v->fixedFov;
+        double halfFov = fov * M_PI / 360;
+        double cosHalf = cos(halfFov), focal = .5 * p->infillHeight / tan(halfFov);
+        double referencePixels = focal * focal / (p->coverShotDistMax * p->coverShotDistMax);
+        int repeated = 0;
+        for (int k = 0; vi < candidates && k < ND && !repeated; k++)
+            for (int i = 0; i < baseline->k[k]; i++) {
+                const View *old = &w->v[baseline->a[k][i]];
+                if (v_dist(v->p, old->p) < 1e-4 && v_dot(v->aim, old->aim) > 1-1e-8) {
+                    repeated = 1;
+                    break;
+                }
+            }
+        if (repeated) continue;
+        /* Same roll convention as Aero's cameraToWorldEnu, including vertical shots. */
+        Vec3 referenceUp = fabs(v->aim.z) > .98 ? v3(0,-1,0) : v3(0,0,1);
+        Vec3 right = v_normalize(v_cross(v->aim, referenceUp)), up = v_cross(right, v->aim);
+        for (int i = 0; i < t->count; i++) {
+            const Sample *sample = &t->samples[i];
+            Vec3 ray;
+            double distance;
+            if (!sees_sample(sc, p, v, sample, cosHalf, cosInc, &ray, &distance)) continue;
+            double pixels = target_pixel_gain(
+                sample, v, right, up, focal, p->infillWidth, p->infillHeight);
+            t->weights[(size_t)i*w->nv+vi] = (float)(pixels / (pixels+referencePixels));
+        }
+    }
+    return 1;
+}
+
+/* Apply a registration proxy to each NEW observation before stereo pairing.
+   A camera must see both a target and distributed tracks from the same old image. */
+static double track_support_score(int matches, unsigned mask, int *tiles) {
+    *tiles = 0;
+    while (mask) { *tiles += mask & 1u; mask >>= 1; }
+    if (matches < 12 || *tiles < 3) return 0;
+    return matches / (matches + 32.) * sqrt(*tiles / 16.);
+}
+
+#define TRACK_MAX_ANGLE_DEG 35.
+
+/* A partial registration can reorder or omit fixed shots. Use a registered
+   centre only if the 1 m correspondence is unambiguous in both directions. */
+static void match_fixed_views(const Vec3 *centers, int ncam, const CovWork *w,
+                              int firstFixed, int *fixed) {
+    for (int i = 0; i < ncam; i++) {
+        fixed[i] = -1;
+        for (int v = firstFixed; v < w->nv; v++) {
+            if (v_dist(centers[i],w->v[v].p) > 1.) continue;
+            if (fixed[i] >= 0) { fixed[i] = -1; break; }
+            fixed[i] = v;
+        }
+    }
+    for (int i = 0; i < ncam; i++) {
+        int v = fixed[i];
+        if (v < 0) continue;
+        for (int j = 0; j < ncam; j++)
+            if (j != i && v_dist(centers[j],w->v[v].p) <= 1.) { fixed[i] = -1; break; }
+    }
+}
+
+/* Positive only when both views have passed the optical/occlusion tests for
+   this very cell, with useful stereo parallax and comparable image scales. */
+static double detail_pair_quality(const InfillTargets *t, const CovWork *w, int cell,
+                                  int candidate, int ref, double *cosAngle) {
+    const float *row = t->weights+(size_t)cell*w->nv;
+    if (row[candidate] <= 0 || row[ref] <= 0) return 0;
+    Vec3 a = v_sub(w->v[candidate].p,t->samples[cell].p);
+    Vec3 b = v_sub(w->v[ref].p,t->samples[cell].p);
+    double da = v_norm(a), db = v_norm(b);
+    if (db <= 0 || da < .5*db || da > 2.*db) return 0;
+    double dot = clamp_d(v_dot(a,b)/(da*db),-1.,1.);
+    if (dot > cos(COV_MULTI_VIEW_ANGLE_DEG*M_PI/180)+1e-12 ||
+        dot < cos(TRACK_MAX_ANGLE_DEG*M_PI/180)-1e-12) return 0;
+    *cosAngle = dot;
+    return fmin(row[candidate],row[ref])*sqrt(fmax(0.,1.-dot*dot))*(1.+dot)*.5;
+}
+
+static void consider_detail_partner(TrackSupport *s, const InfillTargets *t, const CovWork *w,
+                                    int candidate, int ref, int firstFixed, int matches,
+                                    int tiles, double support) {
+    DetailPartner pair = {.fixedRow=ref-firstFixed+1,.sharedTracks=matches,.tiles=tiles};
+    double total = 0, strongest = 0;
+    for (int i = 0; i < t->count; i++) {
+        double dot;
+        double gain = t->detailPriority[i]*detail_pair_quality(t,w,i,candidate,ref,&dot);
+        if (gain <= 0) continue;
+        pair.cells++;
+        total += gain;
+        if (gain > strongest) {
+            strongest = gain;
+            pair.target = t->samples[i].p;
+            pair.angleDeg = acos(dot)*180/M_PI;
+        }
+    }
+    if (total*support > s->partnerScore) {
+        s->partnerScore = total*support;
+        s->partner = pair;
+    }
+}
+
+static int apply_track_support(InfillTargets *t, Scene *sc, const CovWork *w,
+                               int candidates, TrackSupport *stats) {
+    FILE *f = fopen(sc->p.infillTracks, "r");
+    if (!f) { perror(sc->p.infillTracks); return 0; }
+    int ncam = 0, npt = 0, nactive = 0, ok = 0;
+    Vec3 centers[MAX_DRONES*COV_MAX_SHOTS];
+    int *active = NULL, *counts = NULL;
+    unsigned *masks = NULL;
+    if (fscanf(f,"%d%d",&ncam,&npt) != 2 || ncam < 1 || ncam > MAX_DRONES*COV_MAX_SHOTS ||
+        npt < 0 || npt > 100000) goto done;
+    for (int i = 0; i < ncam; i++) {
+        Vec3 *p = &centers[i];
+        if (fscanf(f,"%lf%lf%lf",&p->x,&p->y,&p->z) != 3 || !isfinite(v_norm(*p))) goto done;
+    }
+    active = calloc((size_t)candidates+1,sizeof(*active));
+    if (!active) goto done;
+    for (int v = 0; v < candidates; v++) {
+        for (int i = 0; i < t->count; i++)
+            if (t->weights[(size_t)i*w->nv+v] > 0) stats[v].cells++;
+        if (!stats[v].cells) continue;
+        Vec3 aim = w->v[v].aim;
+        stats[v].right = v_normalize(v_cross(aim,fabs(aim.z) > .98 ? v3(0,-1,0) : v3(0,0,1)));
+        stats[v].up = v_cross(stats[v].right,aim);
+        active[nactive++] = v;
+    }
+    size_t slots = (size_t)nactive*ncam+1;
+    counts = calloc(slots,sizeof(*counts)); masks = calloc(slots,sizeof(*masks));
+    if (!counts || !masks) goto done;
+    const Params *p = &sc->p;
+    const double ty = tan(fmin(p->coverFovDeg,p->infillFov)*M_PI/360);
+    const double tx = ty*p->infillWidth/p->infillHeight;
+    const double minDot = cos(TRACK_MAX_ANGLE_DEG*M_PI/180);
+    for (int j = 0; j < npt; j++) {
+        Vec3 pos, oldRay[MAX_DRONES*COV_MAX_SHOTS];
+        int n, ids[MAX_DRONES*COV_MAX_SHOTS];
+        double oldRange[MAX_DRONES*COV_MAX_SHOTS];
+        if (fscanf(f,"%lf%lf%lf%d",&pos.x,&pos.y,&pos.z,&n) != 4 || !isfinite(v_norm(pos)) ||
+            n < 3 || n > ncam) goto done;
+        for (int i = 0; i < n; i++) {
+            if (fscanf(f,"%d",&ids[i]) != 1 || ids[i] < 0 || ids[i] >= ncam ||
+                (i && ids[i] <= ids[i-1])) goto done;
+            Vec3 ray = v_sub(pos,centers[ids[i]]);
+            oldRange[i] = v_norm(ray);
+            oldRay[i] = v_normalize(ray);
+        }
+        for (int a = 0; a < nactive; a++) {
+            int v = active[a]; const View *view = &w->v[v];
+            Vec3 delta = v_sub(pos,view->p);
+            double z = v_dot(delta,view->aim);
+            if (z <= 0) continue;
+            double x = v_dot(delta,stats[v].right)/(z*tx), y = v_dot(delta,stats[v].up)/(z*ty);
+            if (fabs(x) >= .95 || fabs(y) >= .95) continue;
+            double range = v_norm(delta);
+            Vec3 ray = v_mul(delta,1./range);
+            /* Sub-metre alignment error may put a real facade feature just inside its proxy. */
+            if (range > p->coverMaxRange || ray_blocked(&sc->bvh,view->p,ray,range-.35)) continue;
+            unsigned tile = 1u << ((int)((y+1)*2)*4+(int)((x+1)*2));
+            for (int i = 0; i < n; i++) {
+                if (range > 2*oldRange[i] || range < .5*oldRange[i] || v_dot(ray,oldRay[i]) < minDot) continue;
+                size_t k = (size_t)a*ncam+ids[i];
+                counts[k]++; masks[k] |= tile;
+            }
+        }
+    }
+    char extra;
+    if (fscanf(f," %c",&extra) != EOF || ferror(f)) goto done;
+    int fixed[MAX_DRONES*COV_MAX_SHOTS];
+    int findPartners = t->detailPriority && p->infillMaxShots != 1;
+    if (findPartners) match_fixed_views(centers,ncam,w,candidates,fixed);
+    for (int a = 0; a < nactive; a++) {
+        int v = active[a];
+        for (int i = 0; i < ncam; i++) {
+            size_t k = (size_t)a*ncam+i;
+            int tiles;
+            double s = track_support_score(counts[k], masks[k], &tiles);
+            if (findPartners && s > 0 && fixed[i] >= 0)
+                consider_detail_partner(&stats[v],t,w,v,fixed[i],candidates,counts[k],tiles,s);
+            if (s > stats[v].support) {
+                stats[v].support = s; stats[v].matches = counts[k];
+                stats[v].tiles = tiles; stats[v].camera = i;
+            }
+        }
+    }
+    t->tracks = stats;
+    t->trackViews = candidates;
+    ok = 1;
+done:
+    free(active); free(masks); free(counts); fclose(f);
+    if (!ok) fprintf(stderr,"Invalid stable-track input or insufficient memory\n");
     return ok;
 }
 
+/* Bounded lookahead: only combine cameras that share a specific missing cell.
+   Fixed observations always participate, including cameras outside the shortlist. */
+#define TARGET_DIRECTIONS 16
+#define TARGET_ROUTE_TRIALS 48
+/* Ignore improvements smaller than 1% of one normalized cell score. */
+#define TARGET_MIN_GAIN .01
+typedef struct { int view; Vec3 ray; double quality, anchor; } Observation;
+typedef struct { int n; Observation views[TARGET_DIRECTIONS]; } TargetChoices;
+typedef struct { int a, b; double gain, score; int complementary; } TargetAction;
+typedef struct { int drone, pos; double cost; } Placement;
+typedef struct { Placement moves[2]; int views[2], count; double score, times[MAX_DRONES]; } TargetMove;
 
+static int quality_order(const void *a, const void *b) {
+    const Observation *x = a, *y = b;
+    if (x->quality != y->quality) return x->quality > y->quality ? -1 : 1;
+    return x->view - y->view;
+}
 
+static double paired_quality(Observation a, Observation b) {
+    double dot = clamp_d(v_dot(a.ray, b.ray), -1, 1);
+    if (dot > cos(COV_MULTI_VIEW_ANGLE_DEG * M_PI / 180) + 1e-12) return 0;
+    /* Parallax increases with sin(angle); widely opposed views are hard to match.
+       A shared target links the two cameras; at least one needs an anchor to the old model. */
+    return fmin(a.quality, b.quality) * sqrt(fmax(0, 1-dot*dot)) *
+           ((1+dot)*.5) * fmax(a.anchor, b.anchor);
+}
+
+static double reference_overlap(const CovWork *w, int view, int candidates) {
+    const View *v = &w->v[view];
+    int visible[COV_MAX_SAMPLES], count = 0;
+    for (int i = 0; i < w->ns; i++)
+        if (v->cover[i]) visible[count++] = i;
+    if (!count) return 0;
+    double best = 0;
+    for (int j = candidates; j < w->nv; j++) {
+        const View *ref = &w->v[j];
+        int denom = count > ref->coverCount ? count : ref->coverCount;
+        int shared = 0;
+        for (int i = 0; i < count; i++) shared += ref->cover[visible[i]] != 0;
+        best = fmax(best, (double)shared / denom);
+    }
+    return sqrt(best);
+}
+
+static float target_quality(const InfillTargets *t, int stride, int cell, int view) {
+    float geometric = t->weights[(size_t)cell*stride+view];
+    return t->tracks && view < t->trackViews ? (float)(geometric*t->tracks[view].support) : geometric;
+}
+
+static Observation observation(const CovWork *w, const InfillTargets *t, int cell,
+                               int view, const double *anchors) {
+    return (Observation){view, v_normalize(v_sub(w->v[view].p,t->samples[cell].p)),
+                         target_quality(t,w->nv,cell,view), anchors[view]};
+}
+
+static void shortlist_targets(TargetChoices *choices, const InfillTargets *t, const CovWork *w,
+                              int candidates, const double *anchors, Observation *scratch) {
+    const double sameDirection = cos(.5 * COV_MULTI_VIEW_ANGLE_DEG * M_PI / 180);
+    for (int i = 0; i < t->count; i++) {
+        int count = 0;
+        for (int v = 0; v < candidates; v++)
+            if (target_quality(t,w->nv,i,v) > 0)
+                scratch[count++] = observation(w,t,i,v,anchors);
+        qsort(scratch,(size_t)count,sizeof(*scratch),quality_order);
+        TargetChoices *c = &choices[i];
+        c->n = 0;
+        for (int j = 0; j < count && c->n < TARGET_DIRECTIONS; j++) {
+            int k = 0;
+            while (k < c->n && v_dot(c->views[k].ray,scratch[j].ray) < sameDirection) k++;
+            if (k == c->n) c->views[c->n++] = scratch[j];
+        }
+    }
+}
+
+/* Replace candidate observation weights with the stereo quality of one
+   specific original photograph. The original columns retain their geometry. */
+static void prepare_detail_pairs(InfillTargets *t, CovWork *w, int candidates) {
+    for (int v = 0; v < candidates; v++) {
+        DetailPartner pair = t->tracks[v].partner;
+        if (!w->v[v].infill) w->v[v].partner = pair;
+        for (int i = 0; i < t->count; i++) {
+            double dot;
+            double quality = pair.fixedRow ? detail_pair_quality(t,w,i,v,candidates+pair.fixedRow-1,&dot) : 0;
+            t->weights[(size_t)i*w->nv+v] = (float)(t->detailPriority[i]*quality);
+        }
+    }
+}
+
+/* The measured deficit already includes the original photos. Deduct only
+   coverage supplied by accepted additions, using the same direct-pair metric. */
+static void detail_gains(const InfillTargets *t, int stride, int candidates,
+                         const unsigned char *used, double *gain) {
+    for (int i = 0; i < t->count; i++) {
+        const float *row = t->weights+(size_t)i*stride;
+        double current = 0;
+        for (int v = 0; v < candidates; v++)
+            if (used[v]) current = fmax(current,row[v]);
+        for (int v = 0; v < candidates; v++)
+            if (!used[v]) gain[v] += fmax(0.,row[v]-current);
+    }
+}
+
+static int action_ids(const void *a, const void *b) {
+    const TargetAction *x = a, *y = b;
+    return x->a == y->a ? x->b-y->b : x->a-y->a;
+}
+static int action_score(const void *a, const void *b) {
+    const TargetAction *x = a, *y = b;
+    if (x->score != y->score) return x->score > y->score ? -1 : 1;
+    return action_ids(a,b);
+}
+
+/* U(cell) = best supported pair. Combine marginal gains with a correction for
+   jointly visible cells so neither double-counted pixels nor disjoint pairs win. */
+static int target_actions(const InfillTargets *t, const TargetChoices *choices, const CovWork *w,
+                          const Sol *s, const double *anchors, const unsigned char *used,
+                          double *single, TargetAction *pairs, int allowPair, Observation *fixed) {
+    int entries = 0;
+    for (int i = 0; i < t->count; i++) {
+        int nf = 0;
+        double current = 0, next[TARGET_DIRECTIONS];
+        for (int k = 0; k < ND; k++) for (int j = 0; j < s->k[k]; j++) {
+            int v = s->a[k][j];
+            if (!target_quality(t,w->nv,i,v)) continue;
+            Observation f = observation(w,t,i,v,anchors);
+            for (int h = 0; h < nf; h++) current = fmax(current,paired_quality(fixed[h],f));
+            fixed[nf++] = f;
+        }
+        const TargetChoices *c = &choices[i];
+        for (int j = 0; j < c->n; j++) {
+            Observation a = c->views[j];
+            if (used[a.view]) continue;
+            next[j] = current;
+            for (int h = 0; h < nf; h++) next[j] = fmax(next[j],paired_quality(a,fixed[h]));
+            single[a.view] += next[j]-current;
+            if (!allowPair) continue;
+            for (int l = 0; l < j; l++) {
+                Observation b = c->views[l];
+                if (used[b.view]) continue;
+                double joint = paired_quality(a,b);
+                double separate = fmax(next[j], next[l]);
+                double correction = (fmax(joint,separate)-next[j]) - (next[l]-current);
+                if (correction == 0 && joint <= separate) continue;
+                int lo = a.view < b.view ? a.view : b.view;
+                int hi = a.view < b.view ? b.view : a.view;
+                pairs[entries++] = (TargetAction){lo,hi,correction,0,joint > separate};
+            }
+        }
+    }
+    qsort(pairs,(size_t)entries,sizeof(*pairs),action_ids);
+    int count = 0;
+    for (int i = 0; i < entries;) {
+        TargetAction p = pairs[i++];
+        while (i < entries && !action_ids(&p,&pairs[i])) {
+            p.gain += pairs[i].gain;
+            p.complementary |= pairs[i++].complementary;
+        }
+        p.gain += single[p.a]+single[p.b];
+        if (p.complementary && p.gain >= TARGET_MIN_GAIN) pairs[count++] = p;
+    }
+    return count;
+}
+
+static Placement target_placement(const CovWork *w, Scene *sc, const Sol *s, Vec3 start, Vec3 goal,
+                                  int drone, int view) {
+    Placement best = {drone,-1,INF_DBL};
+    if (s->k[drone] >= COV_MAX_SHOTS) return best;
+    Vec3 a = start, p = w->v[view].p;
+    for (int i = 0; i <= s->k[drone]; i++) {
+        Vec3 b = i == s->k[drone] ? goal : w->v[s->a[drone][i]].p;
+        double delta = compute_leg_est(sc,a,p)+compute_leg_est(sc,p,b)-compute_leg_est(sc,a,b);
+        double cost = w->v[view].shotT+fmax(0,delta);
+        if (cost < best.cost) best = (Placement){drone,i,cost};
+        a = b;
+    }
+    return best;
+}
+
+/* Validate the complete combined insertion. An intermediate route need not be feasible. */
+static void try_target_action(TargetAction action, const CovWork *w, LegCache *lc, Sol *s,
+                              Vec3 *starts, Vec3 *goals, const double *times, double remaining,
+                              TargetMove *best) {
+    int count = action.b < 0 ? 1 : 2;
+    for (int order = 0; order < count; order++) {
+        int a = order ? action.b : action.a, b = order ? action.a : action.b;
+        for (int k = 0; k < ND; k++) {
+            Placement first = target_placement(w,lc->sc,s,starts[k],goals[k],k,a);
+            if (first.pos < 0) continue;
+            sol_insert_at(s,k,first.pos,a);
+            for (int j = 0; j < (count == 2 ? ND : 1); j++) {
+                Placement second = {0};
+                if (count == 2) {
+                    second = target_placement(w,lc->sc,s,starts[j],goals[j],j,b);
+                    if (second.pos < 0) continue;
+                    sol_insert_at(s,j,second.pos,b);
+                }
+                double updated[MAX_DRONES];
+                memcpy(updated,times,(size_t)ND*sizeof(*times));
+                updated[k] = validated_seconds(lc,w,starts[k],goals[k],s->a[k],s->k[k]);
+                double delta = updated[k]-times[k];
+                if (count == 2 && j != k) {
+                    updated[j] = validated_seconds(lc,w,starts[j],goals[j],s->a[j],s->k[j]);
+                    delta += updated[j]-times[j];
+                }
+                double score = action.gain / fmax(.001,delta);
+                if (updated[k] < INF_DBL && (count == 1 || updated[j] < INF_DBL) &&
+                    delta <= remaining+1e-9 && score > best->score) {
+                    *best = (TargetMove){.moves={first,second}, .views={a,b}, .count=count, .score=score};
+                    memcpy(best->times,updated,(size_t)ND*sizeof(*times));
+                }
+                if (count == 2) sol_remove_at(s,j,second.pos);
+            }
+            sol_remove_at(s,k,first.pos);
+        }
+    }
+}
+
+static int targeted_infill(CovWork *w, LegCache *lc, Sol *s, Vec3 *starts, Vec3 *goals,
+                           int candidates, CoverNResult *out) {
+    const Params *p = &lc->sc->p;
+    InfillTargets t = {0};
+    TrackSupport *tracks = NULL;
+    TargetChoices *choices = NULL;
+    TargetAction *pairs = NULL, *singles = NULL;
+    Observation *scratch = NULL;
+    double *anchor = NULL, *cost = NULL, *gain = NULL;
+    unsigned char *used = NULL;
+    int ok = 0;
+    if (!prepare_infill_targets(&t,lc->sc,w,s,candidates)) goto done;
+    choices = calloc((size_t)t.count,sizeof(*choices));
+    pairs = malloc((size_t)t.count*TARGET_DIRECTIONS*(TARGET_DIRECTIONS-1)/2*sizeof(*pairs));
+    singles = malloc(((size_t)candidates+1)*sizeof(*singles));
+    scratch = malloc(((size_t)w->nv+1)*sizeof(*scratch));
+    anchor = calloc((size_t)w->nv+1,sizeof(*anchor));
+    cost = calloc((size_t)candidates+1,sizeof(*cost));
+    gain = calloc((size_t)candidates+1,sizeof(*gain));
+    used = calloc((size_t)w->nv+1,1);
+    if (!choices || !pairs || !singles || !scratch || !anchor || !cost || !gain || !used) goto done;
+    if (p->infillTracks) {
+        tracks = calloc((size_t)candidates+1,sizeof(*tracks));
+        if (!tracks || !apply_track_support(&t,lc->sc,w,candidates,tracks)) goto done;
+    }
+    for (int v = 0; v < w->nv; v++) anchor[v] = !tracks && v < candidates ? reference_overlap(w,v,candidates) : 1;
+    shortlist_targets(choices,&t,w,candidates,anchor,scratch);
+    double times[MAX_DRONES],total = 0;
+    for (int k = 0; k < ND; k++) {
+        times[k] = validated_seconds(lc,w,starts[k],goals[k],s->a[k],s->k[k]);
+        if (times[k] >= INF_DBL) goto done;
+        total += times[k];
+    }
+    out->baselineSeconds = total;
+    const double limit = total+p->infillSeconds;
+    int overview = tracks && t.detailPriority && p->infillMaxShots != 1;
+    while (total < limit && (!p->infillMaxShots || out->infillShots < p->infillMaxShots)) {
+        memset(gain,0,(size_t)candidates*sizeof(*gain));
+        int detail = tracks && t.detailPriority && !overview && p->infillMaxShots != 1;
+        int allowPair = !p->infillMaxShots || p->infillMaxShots-out->infillShots >= 2;
+        int np = 0, ns = 0;
+        if (detail) detail_gains(&t,w->nv,candidates,used,gain);
+        else np = target_actions(&t,choices,w,s,anchor,used,gain,pairs,allowPair,scratch);
+        for (int v = 0; v < candidates; v++) {
+            cost[v] = INF_DBL;
+            if (used[v]) continue;
+            for (int k = 0; k < ND; k++) {
+                Placement placement = target_placement(w,lc->sc,s,starts[k],goals[k],k,v);
+                cost[v] = fmin(cost[v],placement.cost);
+            }
+            if (gain[v] >= TARGET_MIN_GAIN && cost[v] < INF_DBL)
+                singles[ns++] = (TargetAction){v,-1,gain[v],gain[v]/fmax(.001,cost[v]),0};
+        }
+        for (int j = 0; j < np; j++) pairs[j].score = pairs[j].gain/fmax(.001,cost[pairs[j].a]+cost[pairs[j].b]);
+        qsort(singles,(size_t)ns,sizeof(*singles),action_score);
+        qsort(pairs,(size_t)np,sizeof(*pairs),action_score);
+        TargetMove best = {0}; /* Stopping has zero marginal utility. */
+        for (int j = 0; j < ns && j < TARGET_ROUTE_TRIALS; j++)
+            try_target_action(singles[j],w,lc,s,starts,goals,times,limit-total,&best);
+        /* Reserve room for detail if a supported overview can be inserted alone. */
+        if (!overview || !best.count)
+            for (int j = 0; j < np && j < TARGET_ROUTE_TRIALS; j++)
+                try_target_action(pairs[j],w,lc,s,starts,goals,times,limit-total,&best);
+        if (!best.count) break;
+        if (p->verbose && tracks && t.detailPriority)
+            printf("  [infill] objective=%s validated_gain_per_second=%.6f\n",
+                   overview || p->infillMaxShots == 1 ? "overview" : "detail",best.score);
+        for (int j = 0; j < best.count; j++) {
+            Placement m = best.moves[j]; int v = best.views[j];
+            sol_insert_at(s,m.drone,m.pos,v);
+            used[v] = 1; w->v[v].infill = 1;
+            if (p->verbose && detail) {
+                DetailPartner partner = w->v[v].partner;
+                printf("  [detail] view=%d fixed_shot_row=%d shared_tracks=%d tiles=%d shared_gap_cells=%d\n",
+                       v,partner.fixedRow,partner.sharedTracks,partner.tiles,partner.cells);
+            } else if (p->verbose && tracks) printf("  [tracks] view=%d cells=%d reference_index=%d shared=%d tiles=%d score=%.5f\n",
+                v,tracks[v].cells,tracks[v].camera,tracks[v].matches,tracks[v].tiles,tracks[v].support);
+            if (p->verbose) printf("  [infill] action=%s member=%d/%d aircraft=%d view=%d ENU=(%.6f,%.6f,%.6f)\n",
+                best.count == 2 ? "pair" : "single", j+1,best.count,m.drone+1,v,
+                w->v[v].p.x,w->v[v].p.y,w->v[v].p.z);
+        }
+        total = 0;
+        for (int k = 0; k < ND; k++) { times[k] = best.times[k]; total += times[k]; }
+        out->infillShots += best.count;
+        if (best.count == 2) out->infillPairs++;
+        if (overview) {
+            overview = 0;
+            prepare_detail_pairs(&t,w,candidates);
+        }
+    }
+    ok = 1;
+done:
+    free(tracks); free(t.weights); free(t.samples); free(t.detailPriority);
+    free(choices); free(pairs); free(singles); free(scratch);
+    free(anchor); free(cost); free(gain); free(used);
+    return ok;
+}
+
+typedef struct { int view, drone, pos; double score; } InfillChoice;
+
+static int by_infill_score(const void *a, const void *b) {
+    const InfillChoice *x = a, *y = b;
+    if (x->score != y->score) return x->score > y->score ? -1 : 1;
+    if (x->view != y->view) return x->view - y->view;
+    if (x->drone != y->drone) return x->drone - y->drone;
+    return x->pos - y->pos;
+}
+
+/* A lower bound on physical flight seconds, including any detour needed to climb. */
+static double flight_lower_bound(const Params *p, Vec3 a, Vec3 b) {
+    double dz = fabs(a.z-b.z), xy = hypot(a.x-b.x,a.y-b.y);
+    if (p->maxClimbAngle < 90 && dz > 0) {
+        if (p->maxClimbAngle == 0) return INF_DBL;
+        xy = fmax(xy, dz / tan(p->maxClimbAngle * M_PI / 180));
+    }
+    return fmax(xy / p->maxSpeed, dz / p->climbSpeed);
+}
+
+/* Keep the baseline order. Estimate insertions cheaply, then compare real validated
+   flight + exposure seconds for the most promising feasible alternatives. */
+static int add_infill(CovWork *w, LegCache *lc, Sol *s, Vec3 *starts, Vec3 *goals,
+                      int candidateCount, CoverNResult *out) {
+    const Params *p = &lc->sc->p;
+    if (p->infillTargets) return targeted_infill(w,lc,s,starts,goals,candidateCount,out);
+    double *gain = calloc((size_t)candidateCount + 1, sizeof(*gain));
+    InfillChoice *choices = malloc(((size_t)candidateCount + 1) * sizeof(*choices));
+    int ok = 0;
+    if (!gain || !choices) goto done;
+    double times[MAX_DRONES], total = 0;
+    for (int k = 0; k < ND; k++) {
+        times[k] = validated_seconds(lc,w,starts[k],goals[k],s->a[k],s->k[k]);
+        if (times[k] >= INF_DBL) goto done;
+        total += times[k];
+    }
+    out->baselineSeconds = total;
+    const double limit = total + p->infillSeconds;
+    while (total < limit && (!p->infillMaxShots || out->infillShots < p->infillMaxShots)) {
+        second_view_gains(w, s, candidateCount, gain);
+        double lower[MAX_DRONES] = {0};
+        for (int k = 0; k < ND; k++) {
+            Vec3 a = starts[k];
+            for (int i = 0; i <= s->k[k]; i++) {
+                Vec3 b = i < s->k[k] ? w->v[s->a[k][i]].p : goals[k];
+                lower[k] += flight_lower_bound(p,a,b);
+                if (i < s->k[k]) lower[k] += w->v[s->a[k][i]].shotT;
+                a = b;
+            }
+        }
+        int count = 0;
+        for (int v = 0; v < candidateCount; v++) {
+            if (!gain[v] || sol_contains(s,v)) continue;
+            InfillChoice best = {.view = v};
+            const View *view = &w->v[v];
+            for (int k = 0; k < ND; k++) {
+                if (s->k[k] == COV_MAX_SHOTS) continue;
+                Vec3 a = starts[k];
+                for (int i = 0; i <= s->k[k]; i++) {
+                    Vec3 b = i < s->k[k] ? w->v[s->a[k][i]].p : goals[k];
+                    double lb = lower[k] + flight_lower_bound(p,a,view->p) + flight_lower_bound(p,view->p,b)
+                                - flight_lower_bound(p,a,b) + view->shotT;
+                    if (total - times[k] + lb <= limit + 1e-9) {
+                        double delta = compute_leg_est(lc->sc,a,view->p) + compute_leg_est(lc->sc,view->p,b)
+                                       - compute_leg_est(lc->sc,a,b);
+                        double score = gain[v] / fmax(0.001, view->shotT + fmax(0,delta));
+                        if (score > best.score) best = (InfillChoice){v,k,i,score};
+                    }
+                    a = b;
+                }
+            }
+            if (best.score > 0) choices[count++] = best;
+        }
+        qsort(choices, (size_t)count, sizeof(*choices), by_infill_score);
+        InfillChoice winner = {0};
+        double winnerSeconds = 0;
+        int feasible = 0;
+        for (int i = 0; i < count && feasible < 16; i++) {
+            InfillChoice t = choices[i];
+            sol_insert_at(s,t.drone,t.pos,t.view);
+            double time = validated_seconds(lc,w,starts[t.drone],goals[t.drone],s->a[t.drone],s->k[t.drone]);
+            sol_remove_at(s,t.drone,t.pos);
+            if (time >= INF_DBL || total + time - times[t.drone] > limit + 1e-9) continue;
+            feasible++;
+            t.score = gain[t.view] / fmax(0.001, time - times[t.drone]);
+            if (t.score > winner.score) { winner = t; winnerSeconds = time; }
+        }
+        if (!winner.score) break;
+        sol_insert_at(s,winner.drone,winner.pos,winner.view);
+        total += winnerSeconds - times[winner.drone];
+        times[winner.drone] = winnerSeconds;
+        w->v[winner.view].infill = 1;
+        out->infillShots++;
+    }
+    ok = 1;
+done:
+    free(gain); free(choices);
+    return ok;
+}
 
 /* Each row is aircraft, camera XYZ, look-at XYZ and vertical field of view (world ENU). */
 static int load_fixed_shots(const char *filename, Scene *sc, Params *p, CovWork *w, Sol *order) {
@@ -2599,9 +3346,10 @@ static int load_fixed_shots(const char *filename, Scene *sc, Params *p, CovWork 
         if (fabs(asin(clamp_d(aim.z, -1, 1))) * 180 / M_PI > p->coverPitchLimitDeg + 1e-5) {
             fprintf(stderr, "%d 号机第 %d 个拍摄点镜头俯仰超限\n", drone+1, shot); goto done;
         }
+        p->infillFov = fmin(p->infillFov, fov);
         int index = w->nv++;
         View *v = &w->v[index];
-        *v = (View){ .p = position, .aim = aim, .dist = dist, .shotT = p->coverShotBase + p->coverShotRate * dist };
+        *v = (View){ .p = position, .aim = aim, .dist = dist, .fixedFov = fov, .shotT = p->coverShotBase + p->coverShotRate * dist };
         if (!measure_view(sc, p, w, v, fov) || !sol_append(order, drone, index)) goto done;
     }
     ok = !ferror(file);
@@ -2623,8 +3371,7 @@ static int run_coverageN(Scene *sc, Params *p, Planner *pl,
     Sol best; sol_init(&best);
     unsigned char *cnt = NULL, *isShot[MAX_DRONES];
     for (int k = 0; k < ND; k++) isShot[k] = NULL;
-    int *keyIdx = NULL, *newKey = NULL, *nkRaw = NULL, *hitCnt = NULL;
-    Path raw = { NULL, 0 }, cand = { NULL, 0 }, rawCopy = { NULL, 0 };
+    int *hitCnt = NULL;
     int *globalList = NULL;
     unsigned baseSeed = p->coverSeed ? p->coverSeed : 1u;
     unsigned rng = baseSeed;
@@ -2642,8 +3389,23 @@ static int run_coverageN(Scene *sc, Params *p, Planner *pl,
                         "max-ceil / padding / shot-dist-max）\n");
         goto cleanup;
     }
+    int candidateCount = w.nv;
     if (fixedFile && !load_fixed_shots(fixedFile, sc, p, &w, &best)) goto cleanup;
     if (!build_cover_index(&w)) goto cleanup;
+    /* Preserve the original effective-sample denominator. For a mixed fleet only
+       score new rays inside every participating camera's field of view. */
+    if (fixedFile && p->infillSeconds > 0 && p->infillFov < p->coverFovDeg) {
+        double minDot = cos(p->infillFov * M_PI / 360.0);
+        for (int i = 0; i < candidateCount; i++) {
+            View *v = &w.v[i];
+            for (int j = 0; j < w.ns; j++) {
+                if (v->cover[j] && v_dot(v_normalize(v_sub(w.s[j].p, v->p)), v->aim) < minDot) {
+                    v->cover[j] = 0;
+                    v->coverCount--;
+                }
+            }
+        }
+    }
     if (p->verbose)
         printf("  [nuav] 表面采样 %d 点 (step=%.2fm)，有效 %d 点，候选视点 %d 个，忽略难覆盖 %d 点\n",
                w.ns, w.step, w.effective, w.nv, w.unreachable);
@@ -2785,7 +3547,7 @@ static int run_coverageN(Scene *sc, Params *p, Planner *pl,
             e = sol_time(&lc, &w, starts, goals, &s, 1);
         }
         if (isfinite(e) && e < INF_DBL && union_ok(&w, &s, cnt, w.required) &&
-            check_solution_paths(sc, p, &w, &lc, starts, goals, &s) &&
+            check_solution_paths(&w, &lc, starts, goals, &s) &&
             (bestExact == INF_DBL || e < bestExact)) {
             sol_free(&best);
             best = s; sol_init(&s);
@@ -2814,87 +3576,22 @@ static int run_coverageN(Scene *sc, Params *p, Planner *pl,
 
     
 assemble_paths:
-    keyIdx = (int *)malloc(sizeof(int) * (COV_MAX_SHOTS + 2));
-    nkRaw = (int *)malloc(sizeof(int) * (COV_MAX_SHOTS + 2));
-    if (!keyIdx || !nkRaw) goto cleanup;
+    if (p->infillSeconds > 0 && union_ok(&w, &best, cnt, w.required) &&
+        !add_infill(&w, &lc, &best, starts, goals, candidateCount, out)) goto cleanup;
     for (int drone = 0; drone < ND; drone++) {
-        raw.p = NULL; raw.n = 0;
-        cand.p = NULL; cand.n = 0;
-        rawCopy.p = NULL; rawCopy.n = 0;
-        newKey = NULL;
-        int cap = 0;
-        keyIdx[0] = 0;
-        Vec3 prev = starts[drone];
-        for (int i = 0; i <= best.k[drone]; i++) {
-            Vec3 cur = i < best.k[drone] ? w.v[best.a[drone][i]].p : goals[drone];
-            Path leg;
-            if (!leg_path_copy(&lc, prev, cur, &leg)) {
-                fprintf(stderr, "覆盖规划：%d 号机第 %d 段路径重建失败，未写出路径\n",
-                        drone + 1, i + 1);
-                free(leg.p); goto cleanup;
-            }
-            for (int j = i == 0 ? 0 : 1; j < leg.n; j++)
-                if (!path_append(&raw.p, &raw.n, &cap, leg.p[j])) {
-                    free(leg.p); goto cleanup;
-                }
-            free(leg.p);
-            if (i < best.k[drone]) keyIdx[i + 1] = raw.n - 1;
-            prev = cur;
-        }
-        keyIdx[best.k[drone] + 1] = raw.n - 1;
-        
-        if (raw.n < 1) goto cleanup;
-
-        cand = postprocess_coverage(sc, p, &raw, keyIdx, best.k[drone] + 2, &newKey);
-        rawCopy.p = (Vec3 *)malloc(sizeof(Vec3) * (size_t)raw.n);
-        if (!rawCopy.p) goto cleanup;
-        memcpy(rawCopy.p, raw.p, sizeof(Vec3) * (size_t)raw.n);
-        rawCopy.n = raw.n;
-        memcpy(nkRaw, keyIdx, sizeof(int) * (size_t)(best.k[drone] + 2));
-        free(isShot[drone]); isShot[drone] = NULL;
-        int chosen = 0;
-        unsigned char *shotFlag = NULL;
-        if (cand.p && newKey) {
-            shotFlag = (unsigned char *)calloc((size_t)cand.n, 1);
-            if (shotFlag) {
-                for (int t = 1; t <= best.k[drone]; t++)
-                    if (newKey[t] >= 0 && newKey[t] < cand.n) shotFlag[newKey[t]] = 1;
-                if (path_is_valid_coverage(sc, &cand, shotFlag)) chosen = 1;
-            }
-            if (!chosen) free(shotFlag);
-        }
-        if (!chosen) {
-            shotFlag = (unsigned char *)calloc((size_t)rawCopy.n, 1);
-            if (!shotFlag) goto cleanup;
-            for (int t = 1; t <= best.k[drone]; t++)
-                if (nkRaw[t] >= 0 && nkRaw[t] < rawCopy.n) shotFlag[nkRaw[t]] = 1;
-            if (path_is_valid_coverage(sc, &rawCopy, shotFlag)) chosen = 2;
-        }
-        if (!chosen) {
-            fprintf(stderr,
-                    "覆盖规划：%d 号机拼接路径未通过净空/高度/爬升角/转弯半径校验，未写出路径。\n"
-                    "  可尝试：--turn-radius 0（悬停处允许原地偏航）、增大 --res 或减小 --clearance。\n",
-                    drone + 1);
-            free(shotFlag);
+        int shotIdx[COV_MAX_SHOTS], failedLeg;
+        if (!assemble_drone(&lc, &w, starts[drone], goals[drone], best.a[drone], best.k[drone],
+                            &paths[drone], &isShot[drone], shotIdx, &failedLeg)) {
+            if (failedLeg) fprintf(stderr, "覆盖规划：%d 号机第 %d 段路径重建失败，未写出路径\n", drone + 1, failedLeg);
+            else fprintf(stderr, "覆盖规划：%d 号机路径未通过净空/高度/爬升角/转弯半径校验，未写出路径\n", drone + 1);
             goto cleanup;
         }
-        isShot[drone] = shotFlag;
-        if (chosen == 1) {
-            paths[drone] = cand; cand.p = NULL; cand.n = 0;
-            memcpy(nkRaw, newKey, sizeof(int) * (size_t)(best.k[drone] + 2));
-        } else {
-            paths[drone] = rawCopy; rawCopy.p = NULL; rawCopy.n = 0;
-        }
-        free(raw.p); raw.p = NULL; raw.n = 0;
-        free(cand.p); cand.p = NULL; cand.n = 0;
-        free(rawCopy.p); rawCopy.p = NULL; rawCopy.n = 0;
-        free(newKey); newKey = NULL;
-
-        
         DroneResult *dr = &out->d[drone];
         dr->start = starts[drone]; dr->goal = goals[drone];
         dr->shotCount = best.k[drone];
         int sz = dr->shotCount > 0 ? dr->shotCount : 1;
+        dr->infill = calloc((size_t)sz, 1);
+        dr->partners = calloc((size_t)sz,sizeof(*dr->partners));
         dr->shotPos = (Vec3 *)malloc(sizeof(Vec3) * (size_t)sz);
         dr->shotAim = (Vec3 *)malloc(sizeof(Vec3) * (size_t)sz);
         dr->shotDist = (double *)malloc(sizeof(double) * (size_t)sz);
@@ -2907,7 +3604,7 @@ assemble_paths:
         dr->shotBuildingCount = (int *)calloc((size_t)sz, sizeof(int));
         dr->isShot = isShot[drone];
         isShot[drone] = NULL;
-        if (!dr->shotPos || !dr->shotAim || !dr->shotDist || !dr->shotTime ||
+        if (!dr->partners || !dr->infill || !dr->shotPos || !dr->shotAim || !dr->shotDist || !dr->shotTime ||
             !dr->shotCoverCount || !dr->shotUnique || !dr->shotIdxInPath ||
             !dr->shotBuildingCoverage || !dr->shotBuildingCount) goto cleanup;
         for (int i = 0; i < dr->shotCount; i++) {
@@ -2915,7 +3612,9 @@ assemble_paths:
             dr->shotPos[i] = v->p; dr->shotAim[i] = v->aim;
             dr->shotDist[i] = v->dist; dr->shotTime[i] = v->shotT;
             dr->shotCoverCount[i] = v->coverCount;
-            dr->shotIdxInPath[i] = nkRaw[i + 1];
+            dr->shotIdxInPath[i] = shotIdx[i];
+            dr->infill[i] = v->infill;
+            dr->partners[i] = v->partner;
             dr->shotTimeSum += v->shotT;
         }
     }
@@ -2948,10 +3647,11 @@ assemble_paths:
         out->effectiveCoveredSamples = 0;
         const double angle = COV_MULTI_VIEW_ANGLE_DEG * M_PI / 180.0;
         const double cosAngle = cos(angle), cosHalfAngle = cos(angle / 2);
+        Vec3 sampleRays[MAX_DRONES * COV_MAX_SHOTS];
         out->multiViewCovered = 0;
         for (int si = 0; si < w.ns; si++) {
             if (w.cCount[si] > 0 && cnt[si]) out->effectiveCoveredSamples++;
-            if (cnt[si] && sample_has_multiple_views(&w, &best, si, cosAngle, cosHalfAngle))
+            if (cnt[si] && sample_has_multiple_views(&w, &best, si, cosAngle, cosHalfAngle, sampleRays, NULL))
                 out->multiViewCovered++;
         }
         out->unionCovered = uni;
@@ -3070,10 +3770,9 @@ cleanup:
     cov_work_free(&w);
     leg_cache_free(&lc);
     sol_free(&best);
-    free(cnt); free(globalList); free(keyIdx); free(newKey); free(nkRaw);
+    free(cnt); free(globalList);
     free(hitCnt);
     for (int k = 0; k < ND; k++) free(isShot[k]);
-    free(raw.p); free(cand.p); free(rawCopy.p);
     return ok;
 }
 
@@ -3101,6 +3800,12 @@ static int write_outputN(Params *p, Vec3 starts[MAX_DRONES], Vec3 goals[MAX_DRON
     if (!f) { fprintf(stderr, "写出失败: %s\n", p->output); return 0; }
     fprintf(f, "{\n  \"format\": \"drone-coverage-path-nuav/v2\",\n");
     fprintf(f, "  \"fixedShots\": %s,\n", cov->fixedShots ? "true" : "false");
+    if (p->infillSeconds > 0 && cov->targetMet) {
+        fprintf(f, "  \"infill\": {\"budget_s\": %.6f, \"baseline_s\": %.6f, \"added_s\": %.6f, \"shots\": %d",
+                p->infillSeconds, cov->baselineSeconds, cov->totalTimeSum - cov->baselineSeconds, cov->infillShots);
+        if (p->infillTargets) fprintf(f, ", \"pairActions\": %d", cov->infillPairs);
+        fprintf(f,"},\n");
+    }
     fprintf(f, "  \"droneCount\": %d,\n", ND);
     fprintf(f, "  \"timeObjective\": \"sum\",\n");
     fprintf(f, "  \"planningTimeObjective\": \"weighted_flight_plus_shot_time\",\n");
@@ -3203,12 +3908,12 @@ static int write_outputN(Params *p, Vec3 starts[MAX_DRONES], Vec3 goals[MAX_DRON
                 d->totalTime, d->minClear, d->coveredSamples, d->shotCount);
         fprintf(f, "      \"shots\": [\n");
         for (int i = 0; i < d->shotCount; i++) {
-            fprintf(f, "        {\"pathIndex\": %d, \"x\":%.9f,\"y\":%.9f,\"z\":%.9f, "
+            fprintf(f, "        {%s\"pathIndex\": %d, \"x\":%.9f,\"y\":%.9f,\"z\":%.9f, "
                        "\"axis\":{\"x\":%.12f,\"y\":%.12f,\"z\":%.12f}, "
                        "\"dist_m\":%.12f, \"shotTime_s\":%.9f, "
                        "\"coveredSamples\":%d, \"uniqueSamples\":%d,"
                        "\"coveredByBuilding\":[",
-                    d->shotIdxInPath[i],
+                    d->infill[i] ? "\"supplemental\":true, " : "", d->shotIdxInPath[i],
                     d->shotPos[i].x, d->shotPos[i].y, d->shotPos[i].z,
                     d->shotAim[i].x, d->shotAim[i].y, d->shotAim[i].z,
                     d->shotDist[i], d->shotTime[i],
@@ -3221,7 +3926,13 @@ static int write_outputN(Params *p, Vec3 starts[MAX_DRONES], Vec3 goals[MAX_DRON
                 fprintf(f, ",\"samples\":%d}",
                         d->shotBuildingCoverage[i][j].sampleCount);
             }
-            fprintf(f, "]}%s\n", i < d->shotCount - 1 ? "," : "");
+            fprintf(f, "]");
+            DetailPartner pair = d->partners[i];
+            if (pair.fixedRow) fprintf(f,",\"detailPartner\":{\"fixedShotRow\":%d,\"sharedTracks\":%d,"
+                "\"imageTiles\":%d,\"sharedGapCells\":%d,\"exampleTargetENU\":[%.9f,%.9f,%.9f],"
+                "\"exampleAngleDeg\":%.4f}",pair.fixedRow,pair.sharedTracks,pair.tiles,pair.cells,
+                pair.target.x,pair.target.y,pair.target.z,pair.angleDeg);
+            fprintf(f, "}%s\n", i < d->shotCount - 1 ? "," : "");
         }
         fprintf(f, "      ],\n      \"path\": [\n");
         for (int i = 0; i < paths[k].n; i++) {
@@ -3316,6 +4027,12 @@ static void print_usage(const char *prog) {
         "  --res <m>             栅格分辨率（默认 2.0）\n"
         "  --padding <m>         包围盒外扩（默认 30）\n"
         "  --max-ceil <m>        飞行高度上限（默认不限）\n"
+        "  --infill-seconds <s>    原航线达标后自动补拍，多机额外飞行与拍照总秒数（默认 0）\n"
+        "  --infill-tracks <file>     Score target views with observed sparse ENU tracks\n"
+        "  --infill-targets <file>    ENU x y z nx ny nz [filled total] per cell (10 cm counts)\n"
+        "  --infill-width <px> / --infill-height <px>    Capture dimensions for scoring (2048 x 1536)\n"
+        "  --infill-max-shots <n>    Maximum additional shots within the infill time budget\n"
+        "  --infill-fov <deg>      固定航线补拍可保证的最小相机视场角（含空闲无人机）\n"
         "  --fixed-shots <file>    按文件顺序校验固定拍摄点，逐行输入机号、位置 XYZ、目标 XYZ、视场角\n"
         "  --output <file>       输出 JSON（默认 drone_path_nuav.json）\n"
         "  --quiet               关闭过程日志\n"
@@ -3400,6 +4117,8 @@ int main(int argc, char **argv) {
             continue;
         }
         if (!option_value(argc, argv, &i, &value)) return 1;
+        if (!strcmp(argv[i - 1], "--infill-tracks")) { p.infillTracks = value; continue; }
+        if (!strcmp(argv[i - 1], "--infill-targets")) { p.infillTargets = value; continue; }
         if (!strcmp(argv[i - 1], "--fixed-shots")) { fixedFile = value; continue; }
         if (!strcmp(argv[i - 1], "--output")) {
             if (strlen(value) >= sizeof(p.output)) {
@@ -3441,6 +4160,27 @@ int main(int argc, char **argv) {
                             "（航段 A* 使用内部固定权重），该参数已忽略\n");
         }
         else if (!strcmp(argv[i - 1], "--coverage")) p.effectiveCoverageRatio = number;
+        else if (!strcmp(argv[i - 1], "--infill-fov")) {
+            if (number < 10 || number > 120) { fprintf(stderr, "--infill-fov must be 10..120 degrees\n"); return 1; }
+            p.infillFov = number;
+        }
+        else if (!strcmp(argv[i - 1], "--infill-max-shots")) {
+            if (number < 1 || number > MAX_DRONES * COV_MAX_SHOTS || floor(number) != number) {
+                fprintf(stderr, "Invalid infill shot limit\n"); return 1;
+            }
+            p.infillMaxShots = (int)number;
+        }
+        else if (!strcmp(argv[i - 1], "--infill-width") || !strcmp(argv[i - 1], "--infill-height")) {
+            if (number < 64 || number > 8192 || floor(number) != number) {
+                fprintf(stderr, "Infill image dimensions must be integers in 64..8192\n"); return 1;
+            }
+            if (!strcmp(argv[i - 1], "--infill-width")) p.infillWidth = (int)number;
+            else p.infillHeight = (int)number;
+        }
+        else if (!strcmp(argv[i - 1], "--infill-seconds")) {
+            if (number < 0) { fprintf(stderr, "--infill-seconds must be nonnegative\n"); return 1; }
+            p.infillSeconds = number;
+        }
         else if (!strcmp(argv[i - 1], "--fov")) p.coverFovDeg = number;
         else if (!strcmp(argv[i - 1], "--camera-pitch-limit")) p.coverPitchLimitDeg = number;
         else if (!strcmp(argv[i - 1], "--shot-range")) p.coverMaxRange = number;
@@ -3478,6 +4218,11 @@ int main(int argc, char **argv) {
             fprintf(stderr, "未知参数: %s\n", argv[i - 1]);
             return 1;
         }
+    }
+    if (p.infillTracks && !p.infillTargets) { fprintf(stderr,"--infill-tracks requires --infill-targets\n"); return 1; }
+    if (p.infillTargets && (!fixedFile || p.infillSeconds <= 0)) {
+        fprintf(stderr, "--infill-targets requires --fixed-shots and a positive --infill-seconds budget\n");
+        return 1;
     }
     if (p.clearance < 0 || p.maxSpeed <= 0 || p.climbSpeed <= 0 ||
         p.climbTimeWeight <= 0 || p.descentTimeWeight <= 0 ||

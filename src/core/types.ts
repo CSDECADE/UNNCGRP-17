@@ -72,6 +72,7 @@ export type Project = {
     proxySha256: string; upAxis: "y" | "z"; offset: Vec3;
     partOffsets?: PartOffsets;
     partTransforms?: PartTransforms;
+    gapShots?: string[];
     coverageGoal?: number; demoLimits?: boolean; edited?: boolean;
     flights?: { start: Vec3; goal: Vec3 }[];
     fixedCheck?: "pending" | (RouteCoverage & { targetMet: boolean });

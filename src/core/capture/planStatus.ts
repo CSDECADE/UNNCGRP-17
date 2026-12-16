@@ -45,6 +45,7 @@ export function recordCapturePlanEdit(before: Project, after: Project): Project 
     if (typeof before.capturePlan !== "object") return { ...after, capturePlan: "edited" };
     const plan = { ...before.capturePlan, edited: true };
     delete plan.fixedCheck;
+    delete plan.gapShots;
     return { ...after, capturePlan: plan };
   }
   return after;
@@ -67,6 +68,7 @@ export function queueFixedShotCheck(before: Project, after: Project, setup?: Rec
   }
   const plan = { ...prior, proxySha256: setup.proxy.sha256, upAxis: setup.frame.upAxis,
     offset: after.buildingOffset ?? setup.frame.offset, flights, edited: true, fixedCheck: "pending" as const };
+  delete plan.gapShots;
   const offsets = activePartOffsets(after, setup);
   if (offsets) plan.partOffsets = offsets;
   else delete plan.partOffsets;

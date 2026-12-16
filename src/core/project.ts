@@ -230,6 +230,10 @@ export function validateProject(input: unknown): Project {
         (plan.upAxis !== "y" && plan.upAxis !== "z")) return fail("采集航线的规划记录无效");
     project.capturePlan = { proxySha256: plan.proxySha256, upAxis: plan.upAxis, offset: vec(plan.offset) };
     const saved = project.capturePlan;
+    if (plan.gapShots !== undefined) {
+      const ids = new Set(project.viewpoints.map(v => v.id));
+      saved.gapShots = [...new Set(array(plan.gapShots, 400).filter((id): id is string => typeof id === "string" && ids.has(id)))];
+    }
     if (plan.partOffsets !== undefined) saved.partOffsets = partOffsets(plan.partOffsets);
     if (plan.partTransforms !== undefined) saved.partTransforms = partTransforms(plan.partTransforms);
     if (plan.coverageGoal !== undefined) saved.coverageGoal = finite(plan.coverageGoal, 0.01, 1);

@@ -194,6 +194,16 @@ test("capture package: frames, deterministic noise, COLMAP text", () => {
   assert.equal(a.capture.frames.length, p.viewpoints.length);
   assert.equal(a.capture.frames[0].file, "images/0001.jpg");
   assert.equal(a.groundTruth.frames.length, a.capture.frames.length);
+  const otherGps = buildCapturePackage(p, {
+    ...DEFAULT_CAPTURE, gpsNoise: { ...DEFAULT_CAPTURE.gpsNoise, seed: DEFAULT_CAPTURE.gpsNoise.seed + 1 },
+  }, meta);
+  assert.notDeepEqual(a.capture.frames[0].position, otherGps.capture.frames[0].position);
+  for (const [i, f] of a.frames.entries()) {
+    const aim = new Vector3(...f.viewpoint.target).sub(new Vector3(...f.viewpoint.position)).normalize();
+    const axis = a.capture.frames[i].plannedDirectionEnu;
+    appToEnu(aim.toArray()).forEach((v, j) => close(axis[j], v));
+    assert.deepEqual(axis, otherGps.capture.frames[i].plannedDirectionEnu);
+  }
   // Priors are noisy but close: horizontal sigma 1.5 m, vertical 3 m.
   const errors = a.capture.frames.map((f, i) => {
     const c = a.groundTruth.frames[i].center;
